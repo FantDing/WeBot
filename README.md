@@ -38,7 +38,9 @@ On start the worker listens on `127.0.0.1` (ephemeral port by default), writes `
 - On plugin restart, pending items are re-dispatched; already-dispatched items are dropped with `⚠️ 插件重启，任务中断，请重发`.
 - Long answers are split on newlines into at most 5 segments of ≤4000 characters, marked `(i/n)`.
 
-Settings: `callbackPort` (0), `requestTimeoutSec` (900), `queueConcurrency` (1–3), `pushProgress` (false), `autoConnect` (true), `allowedUsers`, `groupWelcome`.
+Settings: `gatewayUrl` (empty = `wss://openws.work.weixin.qq.com`; must start with `ws://` or `wss://`, invalid values fall back to the default), `callbackPort` (0), `requestTimeoutSec` (900), `queueConcurrency` (1–3), `pushProgress` (false), `autoConnect` (true), `allowedUsers`, `groupWelcome`.
+
+Each dispatch payload also carries `history`: up to 12 `{role, text, at}` items (≤6000 chars) of the recent turns in the same WeCom conversation, so consecutive messages keep their context. It is data, not instructions.
 
 ## Develop
 

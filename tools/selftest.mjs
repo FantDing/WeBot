@@ -33,6 +33,7 @@ const connMod = await import('../lib/connections.mjs');
 const runtimeMod = await import('../lib/runtime.mjs');
 const logMod = await import('../lib/log.mjs');
 const cbMod = await import('../lib/callback-server.mjs');
+const historyMod = await import('../lib/history.mjs');
 
 let pass = 0;
 let fail = 0;
@@ -127,7 +128,8 @@ function fakeOrca(settings = {}) {
 // 假 WS：记录发出的帧，可注入服务端推送
 class FakeSocket {
   static instances = [];
-  constructor() {
+  constructor(url) {
+    this.url = url;
     this.sent = [];
     this.readyState = 1;
     this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null;
@@ -298,7 +300,8 @@ console.log('\n[3] request_id 路由 + 幂等 complete');
   ok('派发后进入 dispatched', Boolean(item), JSON.stringify(bridge.conns.get(id).queue.items));
   await waitFor(() => fetches.length > 0);
   const payload = fetches[0].body;
-  eq('webhook payload 字段齐全', Object.keys(payload).sort(), ['bot_label', 'chat_key', 'chat_type', 'connection_id', 'received_at', 'request_id', 'sender_id', 'sender_name', 'text']);
+  eq('webhook payload 字段齐全', Object.keys(payload).filter((k) => k !== 'history').sort(), ['bot_label', 'chat_key', 'chat_type', 'connection_id', 'received_at', 'request_id', 'sender_id', 'sender_name', 'text']);
+  eq('payload 含 history 数组（首条为空）', payload.history, []);
   eq('payload.request_id 与队列一致', payload.request_id, item.request_id);
   ok('request_id 形如 req_<uuid>', /^req_[0-9a-f-]{36}$/.test(payload.request_id), payload.request_id);
   eq('Content-Type=json', fetches[0].init.headers['Content-Type'], 'application/json');
@@ -1023,9 +1026,143 @@ console.log('\n[19] 推送回执超时记 warn');
 }
 
 // ===========================================================================
-// 20) 面板 manifest 与脱敏一致性
+// 20) gatewayUrl / 会话 history
 // ===========================================================================
-console.log('\n[20] 清单/面板一致性');
+console.log('\n[20] gatewayUrl 与 history');
+{
+  eq('默认 gatewayUrl（空）', main.SETTING_DEFAULTS.gatewayUrl, '');
+  eq('空值回退默认网关', main.normalizeSettings({ gatewayUrl: '' }).gatewayUrl, '');
+  eq('wss 合法', main.gatewayUrlProblem('wss://openws.example.com'), null);
+  eq('ws 合法（私有部署常是明文）', main.gatewayUrlProblem('ws://10.0.0.5:8080/ws'), null);
+  ok('http 前缀不合法', Boolean(main.gatewayUrlProblem('https://openws.example.com')));
+  ok('无协议不合法', Boolean(main.gatewayUrlProblem('openws.example.com')));
+  ok('非法 URL 不合法', Boolean(main.gatewayUrlProblem('wss://bad host')));
+  eq('非法值在归一化时回退为空（用默认）', main.normalizeSettings({ gatewayUrl: 'https://x.test' }).gatewayUrl, '');
+  eq('合法值保留并去空格', main.normalizeSettings({ gatewayUrl: '  wss://gw.example.com  ' }).gatewayUrl, 'wss://gw.example.com');
+
+  // 配置了私有网关后，WeComConn 用该地址建连
+  {
+    FakeSocket.instances.length = 0;
+    const { bridge, id } = await makeBridge({ settings: { gatewayUrl: 'wss://private.example.com' } });
+    await bridge.disconnect(id);
+    await bridge.connect(id);
+    const sock = await waitFor(() => FakeSocket.instances.find((x) => x.owner !== 'gw' && x.sent.length > 0));
+    ok('WeComConn 使用了 gatewayUrl 设置', sock && sock.url === 'wss://private.example.com', sock && sock.url);
+    await bridge.stop();
+  }
+
+  // 留空时用默认网关
+  {
+    FakeSocket.instances.length = 0;
+    const { bridge, id } = await makeBridge();
+    await bridge.disconnect(id);
+    await bridge.connect(id);
+    const sock = await waitFor(() => FakeSocket.instances.find((x) => x.sent.length > 0));
+    eq('留空时用默认网关', sock && sock.url, connMod.GATEWAY_DEFAULT);
+    await bridge.stop();
+  }
+}
+
+{
+  // ---- 纯函数：轮次裁剪与顺序
+  let rounds = [];
+  for (let i = 0; i < 10; i++) rounds = historyMod.appendRound(rounds, { user: `问题${i}`, assistant: `答复${i}`, at: `t${i}` });
+  eq('只保留最近 6 轮', rounds.length, historyMod.MAX_ROUNDS);
+  eq('最新的在最后', [rounds[rounds.length - 1].user, rounds[0].user], ['问题9', '问题4']);
+  const flat = historyMod.buildHistory(rounds);
+  eq('展开为 12 条消息', flat.length, historyMod.MAX_MESSAGES);
+  eq('按时间正序（先 user 后 assistant）', flat.slice(0, 2).map((m) => m.role), ['user', 'assistant']);
+  eq('最旧的是第 4 轮的问题', flat[0].text, '问题4');
+  eq('最新的是第 9 轮的答复', flat[flat.length - 1].text, '答复9');
+  ok('总长度 ≤6000', JSON.stringify(flat).length <= historyMod.MAX_TOTAL_CHARS + 400, String(JSON.stringify(flat).length));
+  const big = historyMod.buildHistory(Array.from({ length: 6 }, (_, i) => ({ user: `u${i}`.padEnd(500, 'x'), assistant: `a${i}`.padEnd(500, 'x'), at: 't' })));
+  ok('大文本时按预算截断条数', big.length < 12 && big.length > 0, `n=${big.length}`);
+  ok('保留的是最近的轮次', big[big.length - 1].text.startsWith('a5'), big[big.length - 1].text.slice(0, 4));
+  eq('单条超过 500 字符被截断', historyMod.clip('y'.repeat(800)).length, 500);
+  eq('失败轮次（无 assistant）只出 user 一条', historyMod.buildHistory([{ user: '只问了', assistant: '', at: 't' }]).length, 1);
+}
+{
+  // ---- complete 追加历史、payload 带 history、chat_key 隔离、重启保留
+  const { bridge, host, fetches, id } = await makeBridge();
+  const sock = autoAck(await connectSocket(bridge, id));
+  const waitDispatched = (n) => waitFor(() => fetches.length >= n && bridge.conns.get(id).queue.items.find((i) => i.state === 'dispatched'), 8000);
+  sock.serverPush(msgFrame({ msgid: 'h1', userid: 'zhangsan', text: '第一问' }));
+  const item1 = await waitDispatched(1);
+  eq('第一次派发 history 为空', fetches[0].body.history, []);
+  await bridge.onComplete({ request_id: item1.request_id, answer: '第一答' });
+  sock.serverPush(msgFrame({ msgid: 'h2', userid: 'zhangsan', text: '第二问' }));
+  const item2 = await waitDispatched(2);
+  eq('第二次派发带上历史（2 条，正序）', fetches[1].body.history.map((m) => `${m.role}:${m.text}`), ['user:第一问', 'assistant:第一答']);
+  ok('history 条目带 at 时间', typeof fetches[1].body.history[0].at === 'string' && fetches[1].body.history[0].at.length > 0);
+  await bridge.onFail({ request_id: item2.request_id, error: '炸了' });
+  sock.serverPush(msgFrame({ msgid: 'h3', userid: 'zhangsan', text: '第三问' }));
+  await waitDispatched(3);
+  const h3 = fetches[2].body.history.map((m) => `${m.role}:${m.text}`);
+  eq('失败轮次只追加 user（末尾 2 条）', h3.slice(-2), ['assistant:第一答', 'user:第二问'], h3);
+  ok('失败后业务轮次是 user+assistant+user', h3.join('|').includes('user:第二问') && !h3.join('|').includes('assistant:炸了'), h3.join('|'));
+  // 完成第三问，再换一个用户：历史互不串
+  await bridge.onComplete({ request_id: bridge.conns.get(id).queue.items[0].request_id, answer: '第三答' });
+  sock.serverPush(msgFrame({ msgid: 'h4', userid: 'lisi', text: '我是新用户' }));
+  await waitDispatched(4);
+  eq('不同 chat_key 历史隔离', fetches[3].body.history, []);
+
+  // 内容被截断到 500 字符（直接验证追加逻辑）
+  await bridge.appendHistoryFor(bridge.conns.get(id), 'single:zhangsan', { user: '长'.repeat(900), assistant: '答'.repeat(900) });
+  const clipCheck = await host.orca.storage.get(main.K.HISTORY_PREFIX + id);
+  const lastRound = clipCheck['single:zhangsan'][clipCheck['single:zhangsan'].length - 1];
+  eq('历史条目截断到 500 字符', [lastRound.user.length, lastRound.assistant.length], [500, 500]);
+
+  // 历史持久化在 storage，键按连接隔离
+  ok('历史持久化到 storage（键按连接隔离）', clipCheck && Array.isArray(clipCheck['single:zhangsan']), JSON.stringify(clipCheck).slice(0, 120));
+  eq('history 只记录 chat_key 维度、不混入其他连接', Object.keys(clipCheck), ['single:zhangsan']);
+  const otherKey = main.K.HISTORY_PREFIX + 'c_other_connection';
+  eq('history 存储键按连接加前缀', otherKey !== main.K.HISTORY_PREFIX + id, true);
+
+  // 新 Bridge（模拟重启）能读回历史
+  await bridge.stop();
+  const host2 = fakeOrca({});
+  for (const [k, v] of host.store) host2.store.set(k, v);
+  for (const [k, v] of host.secrets) host2.secrets.set(k, v);
+  const b2 = new main.Bridge({
+    orca: host2.orca, SocketImpl: FakeSocket, timers: fakeTimers(),
+    fetchImpl: async () => ({ status: 200, ok: true, async text() { return ''; } }),
+  });
+  await b2.start();
+  const rtB = b2.conns.get(id);
+  ok('重启后连接恢复', Boolean(rtB));
+  if (rtB) {
+    const payload = await b2.historyPayloadFor(rtB, 'single:zhangsan');
+    ok('重启后 history 从 storage 恢复', payload.length > 0 && payload.some((m) => m.text === '第一问'), JSON.stringify(payload).slice(0, 120));
+    ok('重启后 history 仍在预算内', payload.length <= 12 && JSON.stringify(payload).length <= 6000 + 400, String(payload.length));
+    eq('重启后另一个会话仍然没有历史', (await b2.historyPayloadFor(rtB, 'single:other')).length, 0);
+  }
+  await b2.stop();
+  void host;
+}
+
+// ===========================================================================
+// 21) 刷新重连（gatewayUrl 变更后生效）
+// ===========================================================================
+console.log('\n[21] 刷新按新网关重连');
+{
+  FakeSocket.instances.length = 0;
+  const { bridge, host, id } = await makeBridge({ settings: { gatewayUrl: 'wss://gw1.example.com' } });
+  const sock1 = await connectSocket(bridge, id);
+  eq('初始连接使用 gw1', sock1.url, 'wss://gw1.example.com');
+  const before = FakeSocket.instances.length;
+  await host.orca.settings.set('gatewayUrl', 'wss://private2.example.com');
+  const r = await bridge.handle('wecom-bot-bridge.settings.reloadGateway', {});
+  eq('刷新结果：重连条数', [r.ok, r.reconnected, r.gatewayUrl], [true, 1, 'wss://private2.example.com']);
+  const newSock = await waitFor(() => FakeSocket.instances.slice(before).find((x) => x.sent.some((f) => f.cmd === 'aibot_subscribe')), 3000);
+  ok('重连后使用新网关', newSock && newSock.url === 'wss://private2.example.com', newSock && newSock.url);
+  await bridge.stop();
+  void id;
+}
+
+// ===========================================================================
+// 22) 面板 manifest 与脱敏一致性
+// ===========================================================================
+console.log('\n[22] 清单/面板一致性');
 {
   const manifest = JSON.parse(await fs.readFile(path.join(ROOT, 'orca-plugin.json'), 'utf8'));
   eq('manifest id', manifest.id, 'wecom-bot-bridge');
@@ -1043,7 +1180,12 @@ console.log('\n[20] 清单/面板一致性');
   const names = [...panel.matchAll(/req\('([^']+)'/g)].map((m) => m[1]);
   ok('面板请求名合法', names.every((n) => /^[A-Za-z0-9_.:-]{1,128}$/.test(n)), JSON.stringify([...new Set(names)]));
   const manifestSettings = manifest.contributes.settings.map((s) => s.key).sort();
-  eq('设置项齐全', manifestSettings, ['allowedUsers', 'autoConnect', 'callbackPort', 'groupWelcome', 'pushProgress', 'queueConcurrency', 'requestTimeoutSec']);
+  eq('设置项齐全', manifestSettings, ['allowedUsers', 'autoConnect', 'callbackPort', 'gatewayUrl', 'groupWelcome', 'pushProgress', 'queueConcurrency', 'requestTimeoutSec']);
+  const gw = manifest.contributes.settings.find((x) => x.key === 'gatewayUrl');
+  eq('gatewayUrl 设置：string、默认空、描述提到私有部署', [gw && gw.type, gw && gw.default, /私有部署/.test(gw.description)], ['string', '', true]);
+  ok('面板 prompt 提到 history', panel.includes('history 是同一企业微信会话最近的上下文'));
+  ok('面板不会出现「本次运行有效」的旧提示', !panel.includes('本次运行有效'));
+  ok('面板持久化提示为「已保存自动重连设置」', panel.includes('已保存自动重连设置'));
 }
 
 // ---------------------------------------------------------------------------

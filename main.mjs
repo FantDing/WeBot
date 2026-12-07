@@ -22,14 +22,15 @@ import { promises as fs } from 'node:fs';
 
 import { LogRing } from './lib/log.mjs';
 import { Queue } from './lib/queue.mjs';
-import { WeComConn, CONN_STATUS, statusLabel } from './lib/connections.mjs';
+import { WeComConn, CONN_STATUS, statusLabel, GATEWAY_DEFAULT } from './lib/connections.mjs';
 import { postToBotWebhook, buildDispatchPayload, describeDispatchResult } from './lib/webhook.mjs';
 import { startCallbackServer } from './lib/callback-server.mjs';
 import { writeRuntimeDescriptor, removeRuntimeDescriptor, installMcpBridge, mcpBridgePath } from './lib/runtime.mjs';
 import { requestQrCode, pollQrCode, QR_TTL_MS, QR_POLL_INTERVAL_MS } from './lib/qr.mjs';
+import { appendRound, buildHistory, normalizeRounds } from './lib/history.mjs';
 import { qrToSvg } from './lib/qrcode.mjs';
 import {
-  maskId, maskUrl, redact, formatError, newConnectionId, jsonSafe,
+  maskId, maskUrl, redact, formatError, newConnectionId, jsonSafe, isoNow,
   splitList, clampInt, clockText,
 } from './lib/util.mjs';
 
@@ -45,6 +46,7 @@ export const K = {
   CONNECTIONS: 'wecom.connections',
   QUEUE_PREFIX: 'wecom.queue.',            // + connectionId
   DEDUPE_PREFIX: 'wecom.dedupe.',          // + connectionId
+  HISTORY_PREFIX: 'wecom.history.',        // + connectionId → { [chatKey]: rounds[] }
   SECRET_PREFIX: 'wecom.botSecret.',       // + connectionId
   WEBHOOK_PREFIX: 'wecom.webhookUrl.',     // + connectionId
 };
@@ -64,6 +66,7 @@ export const UNKNOWN_REQUEST = { ok: false, status: 404, error: 'unknown or expi
 // ---------------------------------------------------------------------------
 
 export const SETTING_DEFAULTS = Object.freeze({
+  gatewayUrl: '',
   callbackPort: 0,
   requestTimeoutSec: 900,
   queueConcurrency: 1,
@@ -73,9 +76,22 @@ export const SETTING_DEFAULTS = Object.freeze({
   groupWelcome: '',
 });
 
+/** 网关地址校验：空 = 用默认；否则必须以 ws:// 或 wss:// 开头。 */
+export function gatewayUrlProblem(value) {
+  const v = String(value ?? '').trim();
+  if (!v) return null;
+  if (!/^wss?:\/\//i.test(v)) return '长连接网关地址必须以 ws:// 或 wss:// 开头';
+  try { new URL(v); } catch { return '长连接网关地址不是合法 URL'; }
+  return null;
+}
+
 export function normalizeSettings(raw = {}) {
   const s = raw && typeof raw === 'object' ? raw : {};
   return {
+    gatewayUrl: (() => {
+      const v = typeof s.gatewayUrl === 'string' ? s.gatewayUrl.trim() : '';
+      return gatewayUrlProblem(v) ? '' : v;   // 非法值回退默认网关，避免连错地址
+    })(),
     callbackPort: clampInt(s.callbackPort, 0, 65535, SETTING_DEFAULTS.callbackPort),
     requestTimeoutSec: clampInt(s.requestTimeoutSec, 60, 3600, SETTING_DEFAULTS.requestTimeoutSec),
     queueConcurrency: clampInt(s.queueConcurrency, 1, 3, SETTING_DEFAULTS.queueConcurrency),
@@ -325,7 +341,10 @@ export class Bridge {
   /** 重读设置：更新并发度并广播状态，返回新的设置。 */
   async reloadSettings(reason = '设置已重载') {
     const before = { ...this.settings };
-    this.settings = normalizeSettings(await this.#readSettings());
+    const raw = await this.#readSettings();
+    const gwProblem = gatewayUrlProblem(raw.gatewayUrl);
+    if (gwProblem) this.log.warn(`设置 gatewayUrl 无效（${gwProblem}），已回退默认网关 ${GATEWAY_DEFAULT}。`);
+    this.settings = normalizeSettings(raw);
     for (const rt of this.conns.values()) rt.queue.concurrency = this.settings.queueConcurrency;
     if (before.queueConcurrency !== this.settings.queueConcurrency) {
       this.log.info(`${reason}：每条连接并发 ${before.queueConcurrency} → ${this.settings.queueConcurrency}`);
@@ -468,6 +487,8 @@ export class Bridge {
         botId: rt.meta.botId,
         secret: rt.secret,
         label: rt.meta.name,
+        // 私有部署：每条连接都使用全局 gatewayUrl（空 = 默认网关）
+        gateway: this.settings.gatewayUrl || GATEWAY_DEFAULT,
         onCallback: (kind, body, headers) => this.onCallback(rt, kind, body, headers),
         onStatus: (status, detail) => {
           this.#broadcastStatus();
@@ -674,7 +695,7 @@ export class Bridge {
     }
     rt.queue.markDispatching(requestId);
     item.bot_label = item.bot_label || rt.meta.botName || rt.meta.name;
-    const payload = buildDispatchPayload(item);
+    const payload = buildDispatchPayload(item, await this.#historyFor(rt, item.chat_key));
     const result = await postToBotWebhook(rt.webhookUrl, payload, {
       fetchImpl: this.fetchImpl,
       onAttempt: (n, total) => {
@@ -702,6 +723,52 @@ export class Bridge {
     if (notifyText) await this.#sendToChat(rt, item.chat_key, notifyText);
     this.#broadcastStatus();
     this.drain(rt).catch(() => {});
+  }
+
+  // ------------------------------------------------------------ 会话历史
+
+  /** 读取该连接某个企微会话的历史轮次（懒加载，插件重启后从 storage 恢复）。 */
+  async #historyTable(rt) {
+    if (rt.history instanceof Map) return rt.history;
+    const table = new Map();
+    try {
+      const saved = await this.orca.storage.get(K.HISTORY_PREFIX + rt.meta.id);
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        for (const [chatKey, rounds] of Object.entries(saved)) table.set(chatKey, normalizeRounds(rounds));
+      }
+    } catch (err) {
+      this.log.warn(`[${rt.meta.name}] 读取会话历史失败：${formatError(err)}`);
+    }
+    rt.history = table;
+    return table;
+  }
+
+  /** 供自测用：直接追加一轮历史。 */
+  async appendHistoryFor(rt, chatKey, round) {
+    return this.#appendHistory(rt, chatKey, round);
+  }
+
+  /** 供自测/面板用：某会话当前的 history 数组。 */
+  async historyPayloadFor(rt, chatKey) {
+    return this.#historyFor(rt, chatKey);
+  }
+
+  async #historyFor(rt, chatKey) {
+    const table = await this.#historyTable(rt);
+    return buildHistory(table.get(chatKey) ?? []);
+  }
+
+  /** 追加一轮历史并持久化（按连接隔离）。失败不影响主流程。 */
+  async #appendHistory(rt, chatKey, { user = '', assistant = '', at } = {}) {
+    if (!rt || !chatKey) return;
+    if (!user && !assistant) return;
+    const table = await this.#historyTable(rt);
+    table.set(chatKey, appendRound(table.get(chatKey) ?? [], { user, assistant, at: at || isoNow(this.now()) }));
+    try {
+      await this.orca.storage.set(K.HISTORY_PREFIX + rt.meta.id, jsonSafe(Object.fromEntries(table)));
+    } catch (err) {
+      this.log.warn(`[${rt.meta.name}] 保存会话历史失败：${formatError(err)}`);
+    }
   }
 
   #itemByRequestId(requestId) {
@@ -772,6 +839,8 @@ export class Bridge {
     rt.queue.remove(request_id);
     rt.progressAt.delete(request_id);
     this.#rememberTombstone(request_id);
+    // 只有真正送达企微的轮次才进上下文
+    await this.#appendHistory(rt, item.chat_key, { user: item.text, assistant: text, at: item.received_at });
     this.#broadcastStatus();
     this.drain(rt).catch(() => {});
     return { ok: true };
@@ -795,6 +864,8 @@ export class Bridge {
     rt.queue.remove(request_id);
     rt.progressAt.delete(request_id);
     this.#rememberTombstone(request_id);
+    // 失败轮次只记用户的话，避免把错误文案当成 Bot 的回答
+    await this.#appendHistory(rt, item.chat_key, { user: item.text, at: item.received_at });
     this.#broadcastStatus();
     this.drain(rt).catch(() => {});
     return { ok: true };
@@ -943,6 +1014,19 @@ export class Bridge {
         return jsonSafe(await this.testConnection(input?.id));
       case 'wecom-bot-bridge.settings.setAutoConnect':
         return jsonSafe(await this.setAutoConnect(input?.value === true));
+      case 'wecom-bot-bridge.settings.reloadGateway': {
+        // gatewayUrl 变更后无法在已建连的 socket 上生效：重读设置并重连所有连接
+        const settings = await this.reloadSettings('网关地址已更新');
+        let reconnected = 0;
+        for (const rt of this.conns.values()) {
+          if (!rt.meta.hasSecret && !rt.secret) continue;
+          this.disconnect(rt.meta.id);
+          await this.connect(rt.meta.id).catch(() => {});
+          reconnected += 1;
+        }
+        this.log.info(`已按新的 gatewayUrl（${settings.gatewayUrl || GATEWAY_DEFAULT}）重连 ${reconnected} 条连接。`);
+        return { ok: true, gatewayUrl: settings.gatewayUrl || GATEWAY_DEFAULT, reconnected };
+      }
       case 'wecom-bot-bridge.settings.reload': {
         const settings = await this.reloadSettings('面板请求重读设置');
         return { ok: true, settings };
@@ -1065,6 +1149,7 @@ export class Bridge {
     await this.orca.secrets.delete(K.WEBHOOK_PREFIX + id).catch(() => {});
     await this.orca.storage.delete(K.QUEUE_PREFIX + id).catch(() => {});
     await this.orca.storage.delete(K.DEDUPE_PREFIX + id).catch(() => {});
+    await this.orca.storage.delete(K.HISTORY_PREFIX + id).catch(() => {});
     this.#secretCache.delete(id);
     this.conns.delete(id);
     await this.#persistConnections();
@@ -1268,6 +1353,7 @@ export default async function activate(orca) {
     'wecom-bot-bridge.conn.test',
     'wecom-bot-bridge.settings.reload',
     'wecom-bot-bridge.settings.setAutoConnect',
+    'wecom-bot-bridge.settings.reloadGateway',
   ];
   for (const name of names) {
     orca.panels.handle(name, async (input) => jsonSafe(await bridge.handle(name, input ?? {})));

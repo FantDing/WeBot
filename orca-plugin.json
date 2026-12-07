@@ -51,6 +51,14 @@
     ],
     "settings": [
       {
+        "key": "gatewayUrl",
+        "title": "长连接网关地址",
+        "description": "私有部署企业的长连接地址；留空使用默认 wss://openws.work.weixin.qq.com。必须以 ws:// 或 wss:// 开头。",
+        "type": "string",
+        "default": "",
+        "placeholder": "wss://openws.work.weixin.qq.com"
+      },
+      {
         "key": "callbackPort",
         "title": "本地回调端口",
         "description": "Bot 回传使用的 127.0.0.1 端口，0 表示由系统分配。改动后重启插件 worker 生效。",
