@@ -51,6 +51,13 @@ export const K = {
 
 export const SECRET_RETENTION_MS = 24 * 60 * 60 * 1000; // 去重至少保留 24h
 export const PROGRESS_THROTTLE_MS = 20 * 1000;
+/** 已成功回传过的 request_id 的墓碑：保留 24h，用于把重复回传变成幂等 200。 */
+export const TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
+/** 面板「测试」按钮发出的 req_test_* 墓碑只保留 10 分钟。 */
+export const TEST_TOMBSTONE_TTL_MS = 10 * 60 * 1000;
+/** 扫码会话成功后，凭证只保留 10 分钟供保存。 */
+export const QR_CREDENTIAL_TTL_MS = 10 * 60 * 1000;
+export const UNKNOWN_REQUEST = { ok: false, status: 404, error: 'unknown or expired request_id' };
 
 // ---------------------------------------------------------------------------
 // 设置默认值
@@ -168,6 +175,8 @@ export function normalizeConnectionMeta(input, { isNew = false, existing = null 
     hasWebhook: Boolean(webhookProvided || existing?.hasWebhook),
     // 展示用脱敏快照；真实值只存在 secrets:own
     webhookHint: webhookProvided ? maskUrl(webhookProvided) : (existing?.webhookHint ?? ''),
+    // 面板提示（非致命），如「同一 Orca Bot 已有另一条连接」
+    detail: typeof src.detail === 'string' ? src.detail.slice(0, 200) : (existing?.detail ?? ''),
   };
   return { ok: errors.length === 0, errors, meta, secret: secretProvided, webhookUrl: webhookProvided };
 }
@@ -211,8 +220,11 @@ export class Bridge {
 
     /** @type {Map<string, object>} connectionId → Runtime（meta + conn + queue） */
     this.conns = new Map();
-    /** @type {Map<string, {scode, authUrl, svg, startedAt, timer, status, botIdMasked, secretCache}>} */
+    /** @type {Map<string, {scode, authUrl, svg, startedAt, timer, status, botIdMasked, secret?, successAt?}>} */
     this.qrSessions = new Map();
+    /** @type {Map<string, number>} request_id → 过期时间；用于幂等 complete/fail */
+    this.tombstones = new Map();
+    this.settingsSubscription = null;
     this.callback = null;
     this.timers = {
       setInterval: deps.timers?.setInterval ?? setInterval,
@@ -249,12 +261,16 @@ export class Bridge {
     // 每 5 秒：超时检测 + 去重表清理
     this.sweepTimer = this.timers.setInterval(() => { this.sweep().catch((e) => this.log.error(`巡检失败：${formatError(e)}`)); }, 5000);
     this.sweepTimer?.unref?.();
+    this.#subscribeSettings();
     this.log.info(`插件已启动 · 版本 ${PLUGIN_VERSION} · 连接 ${this.conns.size} 条 · MCP=${mcpBridgePath()}`);
     this.#broadcastStatus();
   }
 
   async stop() {
     this.stopped = true;
+    try { this.settingsSubscription?.dispose?.(); } catch { /* ignore */ }
+    this.settingsSubscription = null;
+    this.tombstones.clear();
     if (this.sweepTimer) { this.timers.clearInterval(this.sweepTimer); this.sweepTimer = null; }
     if (this.drainTimer) { this.timers.clearInterval(this.drainTimer); this.drainTimer = null; }
     for (const sess of this.qrSessions.values()) this.timers.clearInterval(sess.timer);
@@ -290,6 +306,34 @@ export class Bridge {
       }
     }
     return out;
+  }
+
+  /** 监听 Orca 设置变化：重读设置并更新各队列并发度，再广播给面板。 */
+  #subscribeSettings() {
+    const api = this.orca?.settings;
+    if (!api || typeof api.onDidChange !== 'function') return;
+    try {
+      this.settingsSubscription = api.onDidChange(() => {
+        this.reloadSettings('Orca 设置已变更')
+          .catch((err) => this.log.warn(`重读设置失败：${formatError(err)}`));
+      });
+    } catch (err) {
+      this.log.warn(`订阅设置变化失败（不影响使用）：${formatError(err)}`);
+    }
+  }
+
+  /** 重读设置：更新并发度并广播状态，返回新的设置。 */
+  async reloadSettings(reason = '设置已重载') {
+    const before = { ...this.settings };
+    this.settings = normalizeSettings(await this.#readSettings());
+    for (const rt of this.conns.values()) rt.queue.concurrency = this.settings.queueConcurrency;
+    if (before.queueConcurrency !== this.settings.queueConcurrency) {
+      this.log.info(`${reason}：每条连接并发 ${before.queueConcurrency} → ${this.settings.queueConcurrency}`);
+    } else {
+      this.log.info(`${reason}：已重读设置。`);
+    }
+    this.#broadcastStatus();
+    return { ...this.settings };
   }
 
   async #loadConnections() {
@@ -601,9 +645,14 @@ export class Bridge {
 
   // ------------------------------------------------------------ 派发
 
-  /** 从队列里取出可派发的项并逐条派发（并发受 settings.queueConcurrency 限制）。 */
+  /**
+   * 从队列里取出可派发的项并逐条派发（并发受 settings.queueConcurrency 限制）。
+   * 连接不在线时绝不派发：否则 Bot 处理完后结果发不回企微。
+   * 待派发项由 ONLINE 回调与 1s 补派发定时器接手。
+   */
   async drain(rt) {
     if (this.stopped) return;
+    if (!rt.conn?.online) return;
     rt.queue.concurrency = this.settings.queueConcurrency;
     await this.loadDedupe(rt);
     const items = rt.queue.takeDispatchable();
@@ -665,9 +714,27 @@ export class Bridge {
 
   // ------------------------------------------------------------ MCP 回调
 
+  /** 登记墓碑：已成功回传的 request_id 在 TTL 内重复回传返回幂等 200。 */
+  #rememberTombstone(requestId, ttlMs = TOMBSTONE_TTL_MS) {
+    if (!requestId) return;
+    this.tombstones.set(requestId, this.now() + ttlMs);
+  }
+
+  /** 有墓碑 → true（重复回传）。顺手清理过期墓碑。 */
+  #isTombstoned(requestId) {
+    const exp = this.tombstones.get(requestId);
+    if (exp === undefined) return false;
+    if (exp > this.now()) return true;
+    this.tombstones.delete(requestId);
+    return false;
+  }
+
   async onProgress({ request_id, text, stage }) {
     const hit = this.#itemByRequestId(request_id);
-    if (!hit) return { ok: false, status: 404, error: 'unknown or expired request_id' };
+    if (!hit) {
+      if (this.#isTombstoned(request_id)) return { ok: true, extra: { duplicate: true, pushed: false } };
+      return { ...UNKNOWN_REQUEST };
+    }
     const { rt } = hit;
     const label = stage ? `[${String(stage).slice(0, 40)}] ` : '';
     this.log.info(`[${rt.meta.name}] 进度 ${request_id.slice(0, 12)}…：${label}${redact(String(text ?? '').slice(0, 300))}`);
@@ -680,21 +747,31 @@ export class Bridge {
     return { ok: true, extra: { pushed: true } };
   }
 
+  /**
+   * 先发企微、成功后才出队并记墓碑。
+   * 发送失败时保留队列项（仍为 dispatched）并返回 502，让 MCP 把错误显示给 Bot；
+   * 后续超时巡检会再给用户发「⏱️ 处理超时，请重试」。
+   */
   async onComplete({ request_id, answer }) {
     const hit = this.#itemByRequestId(request_id);
     if (!hit) {
-      // 幂等：已 complete 过的请求，第二次也返回 ok，但不再发消息
-      return { ok: true, extra: { duplicate: true } };
+      if (this.#isTombstoned(request_id)) return { ok: true, extra: { duplicate: true } };
+      return { ...UNKNOWN_REQUEST };
     }
     const { rt, item } = hit;
-    rt.queue.remove(request_id);
-    rt.progressAt.delete(request_id);
     await this.loadDedupe(rt);
     const text = String(answer ?? '').trim() || '（Bot 没有返回内容）';
     // 分段只在连接层的 sendMarkdown 里做一次（那里会标 (i/n)），这里传原文
     this.log.info(`[${rt.meta.name}] 回传结果 ${request_id.slice(0, 12)}…（${text.length} 字）`);
     const r = await this.#sendToChat(rt, item.chat_key, text);
-    if (!r.ok) this.log.error(`[${rt.meta.name}] 回传企微失败：${redact(r.error)}（${item.chat_key}）`);
+    if (!r.ok) {
+      const reason = redact(r.error || '未知原因');
+      this.log.error(`[${rt.meta.name}] 回传企微失败，答案已保留在队列里等超时处理：${reason}（${item.chat_key}）`);
+      return { ok: false, status: 502, error: `回传企微失败：${reason}` };
+    }
+    rt.queue.remove(request_id);
+    rt.progressAt.delete(request_id);
+    this.#rememberTombstone(request_id);
     this.#broadcastStatus();
     this.drain(rt).catch(() => {});
     return { ok: true };
@@ -702,13 +779,22 @@ export class Bridge {
 
   async onFail({ request_id, error }) {
     const hit = this.#itemByRequestId(request_id);
-    if (!hit) return { ok: true, extra: { duplicate: true } };
+    if (!hit) {
+      if (this.#isTombstoned(request_id)) return { ok: true, extra: { duplicate: true } };
+      return { ...UNKNOWN_REQUEST };
+    }
     const { rt, item } = hit;
-    rt.queue.remove(request_id);
-    rt.progressAt.delete(request_id);
     const msg = `❌ 处理失败：${redact(String(error ?? '未知错误').slice(0, 2000))}`;
     this.log.warn(`[${rt.meta.name}] 请求失败 ${request_id.slice(0, 12)}…：${redact(String(error ?? ''))}`);
-    await this.#sendToChat(rt, item.chat_key, msg);
+    const r = await this.#sendToChat(rt, item.chat_key, msg);
+    if (!r.ok) {
+      const reason = redact(r.error || '未知原因');
+      this.log.error(`[${rt.meta.name}] 失败提示发送失败，队列项保留等超时处理：${reason}（${item.chat_key}）`);
+      return { ok: false, status: 502, error: `回传企微失败：${reason}` };
+    }
+    rt.queue.remove(request_id);
+    rt.progressAt.delete(request_id);
+    this.#rememberTombstone(request_id);
     this.#broadcastStatus();
     this.drain(rt).catch(() => {});
     return { ok: true };
@@ -727,6 +813,24 @@ export class Bridge {
       const t = this.now();
       for (const [id, ts] of rt.dedupe) if (t - ts > SECRET_RETENTION_MS) rt.dedupe.delete(id);
       for (const [id, ts] of rt.progressAt) if (t - ts > timeoutMs) rt.progressAt.delete(id);
+    }
+    const now = this.now();
+    for (const [id, exp] of this.tombstones) if (exp <= now) this.tombstones.delete(id);
+    this.#expireQrCredentials();
+  }
+
+  /** 扫码成功超过 10 分钟仍没保存：清掉会话与内存里的 secret。 */
+  #expireQrCredentials() {
+    const now = this.now();
+    for (const [scode, sess] of this.qrSessions) {
+      if (sess.status !== 'success' || !sess.successAt) continue;
+      if (now - sess.successAt <= QR_CREDENTIAL_TTL_MS) continue;
+      this.timers.clearInterval(sess.timer);
+      sess.secret = '';
+      sess.status = 'expired';
+      sess.message = '扫码结果已超过 10 分钟未保存，请重新生成二维码。';
+      this.qrSessions.delete(scode);
+      this.log.warn('扫码凭证已过期（10 分钟内未保存），内存中的 Secret 已清除。');
     }
   }
 
@@ -747,7 +851,8 @@ export class Bridge {
         hasWebhook: Boolean(rt.webhookUrl),
         status: snap.status,
         statusLabel: snap.statusLabel,
-        detail: snap.detail,
+        // detail：连接层状态原因与配置提醒合并展示
+        detail: [snap.detail, rt.meta.detail].filter(Boolean).join(' · '),
         queue: rt.queue.pendingCount,
         inflight: rt.queue.inflightCount,
         lastActivityAt: snap.lastActivityAt || 0,
@@ -837,14 +942,11 @@ export class Bridge {
       case 'wecom-bot-bridge.conn.test':
         return jsonSafe(await this.testConnection(input?.id));
       case 'wecom-bot-bridge.settings.setAutoConnect':
-        this.settings.autoConnect = input?.value === true;
-        this.log.info(`自动重连（autoConnect）已切换为${this.settings.autoConnect ? '开' : '关'}。`);
-        return { ok: true, value: this.settings.autoConnect };
-      case 'wecom-bot-bridge.settings.reload':
-        this.settings = normalizeSettings(await this.#readSettings());
-        for (const rt of this.conns.values()) rt.queue.concurrency = this.settings.queueConcurrency;
-        this.#broadcastStatus();
-        return { ok: true, settings: this.settings };
+        return jsonSafe(await this.setAutoConnect(input?.value === true));
+      case 'wecom-bot-bridge.settings.reload': {
+        const settings = await this.reloadSettings('面板请求重读设置');
+        return { ok: true, settings };
+      }
       default:
         throw new Error(`未知的请求：${name}`);
     }
@@ -885,9 +987,11 @@ export class Bridge {
     if ([...this.conns.values()].some((rt) => rt.meta.botId === meta.botId)) {
       return { ok: false, errors: ['已存在使用同一 BotID 的连接。同一个企微机器人（同一条长连接）不能同时连在两处，请先删除旧连接。'] };
     }
-    const dupWebhook = await this.#findDuplicateWebhook(webhookUrl, null);
+    // 同一个 Orca Bot 允许多个企微助手接入（request_id 路由本身能区分），只做提醒不拦截
+    const dupWebhook = await this.#findDuplicateWebhook(webhookUrl, meta.id);
     if (dupWebhook) {
-      return { ok: false, errors: [`该 Webhook URL 已绑定到连接「${dupWebhook}」。一个 Orca Bot 的自动化只能服务一个企微助手，请为这个 Orca Bot 另建一条自动化。`] };
+      meta.detail = `同一 Orca Bot 已有另一条连接（${dupWebhook}），确认这是你要的。`;
+      this.log.warn(`[${meta.name}] ${meta.detail}`);
     }
     await this.orca.secrets.set(K.SECRET_PREFIX + meta.id, secret);
     await this.orca.secrets.set(K.WEBHOOK_PREFIX + meta.id, webhookUrl);
@@ -924,8 +1028,14 @@ export class Bridge {
       return { ok: false, errors: ['另一个连接已经使用同一 BotID（同一条长连接不能同时连在两处）。'] };
     }
     if (webhookUrl) {
+      // 同 webhook 复用只在面板上提示（同一 Orca Bot 可以服务多个企微助手）
       const dup = await this.#findDuplicateWebhook(webhookUrl, meta.id);
-      if (dup) return { ok: false, errors: [`该 Webhook URL 已绑定到连接「${dup}」，请为该 Orca Bot 另建一条自动化。`] };
+      if (dup) {
+        meta.detail = `同一 Orca Bot 已有另一条连接（${dup}），确认这是你要的。`;
+        this.log.warn(`[${meta.name}] ${meta.detail}`);
+      } else if (rt.meta.detail && /同一 Orca Bot/.test(rt.meta.detail)) {
+        delete meta.detail;
+      }
     }
     if (secret) {
       await this.orca.secrets.set(K.SECRET_PREFIX + meta.id, secret);
@@ -980,9 +1090,31 @@ export class Bridge {
       received_at: new Date(this.now()).toISOString(),
     };
     const result = await postToBotWebhook(rt.webhookUrl, payload, { fetchImpl: this.fetchImpl });
+    // 测试事件也会在 Bot 侧触发一次运行并调用 complete/fail：登记短期墓碑，避免 Bot 看到 404
+    if (result.ok) this.#rememberTombstone(payload.request_id, TEST_TOMBSTONE_TTL_MS);
     const message = describeDispatchResult(result, rt.webhookUrl);
     this.log[result.ok ? 'info' : 'warn'](`[${rt.meta.name}] 测试：${message}`);
     return { ok: result.ok, message };
+  }
+
+  /**
+   * 持久化 autoConnect：先写 Orca 设置（跨 worker 重启保留），失败时只改内存并提示。
+   */
+  async setAutoConnect(value) {
+    const on = value === true;
+    this.settings.autoConnect = on;
+    let persisted = false;
+    try {
+      if (typeof this.orca?.settings?.set === 'function') {
+        await this.orca.settings.set('autoConnect', on);
+        persisted = true;
+      }
+    } catch (err) {
+      this.log.warn(`保存设置 autoConnect 失败，仅本次运行有效：${formatError(err)}`);
+    }
+    this.log.info(`自动重连（autoConnect）已切换为${on ? '开' : '关'}${persisted ? '（已保存）' : '（未保存，重启后恢复默认）'}。`);
+    this.#broadcastStatus();
+    return { ok: true, value: on, persisted, settings: { ...this.settings } };
   }
 
   // ------------------------------------------------------------ 扫码
@@ -1015,7 +1147,7 @@ export class Bridge {
       timer: null,
       polling: false,
     };
-    sess.timer = this.timers.setInterval(() => { this.#tickQr(r.scode).catch(() => {}); }, QR_POLL_INTERVAL_MS);
+    sess.timer = this.timers.setInterval(() => { this.tickQr(r.scode).catch(() => {}); }, QR_POLL_INTERVAL_MS);
     sess.timer?.unref?.();
     this.qrSessions.set(r.scode, sess);
     this.log.info('已生成扫码二维码（有效期 5 分钟）。');
@@ -1023,6 +1155,7 @@ export class Bridge {
   }
 
   async pollQr(scode) {
+    this.#expireQrCredentials();
     const sess = this.qrSessions.get(String(scode ?? ''));
     if (!sess) return { ok: false, error: '扫码会话不存在或已过期，请重新生成二维码。' };
     return this.#qrPayload(sess);
@@ -1039,7 +1172,7 @@ export class Bridge {
     if (!silent && ids.length) this.log.info('已取消扫码会话。');
   }
 
-  async #tickQr(scode) {
+  async tickQr(scode) {
     const sess = this.qrSessions.get(scode);
     if (!sess || sess.polling) return;
     if (this.now() - sess.startedAt > QR_TTL_MS) {
@@ -1055,13 +1188,15 @@ export class Bridge {
       sess.status = r.status || sess.status;
       if (r.kind === 'success') {
         sess.status = 'success';
-        sess.message = '扫码成功，请填写连接信息。';
+        sess.message = '扫码成功，请在 10 分钟内填写连接信息。';
         sess.botId = r.botId;
         sess.botIdMasked = maskId(r.botId);
-        // secret 只放在 worker 内存里，等面板提交 create 时再由面板把 scode 交回来
+        // secret 只放在 worker 内存里，等面板提交 create 时再由面板把 scode 交回来；
+        // 成功后 10 分钟内可保存，超时由 sweep 清除（见 #expireQrCredentials）。
         sess.secret = r.secret;
+        sess.successAt = this.now();
         this.timers.clearInterval(sess.timer);
-        this.log.info(`扫码成功：官机器人 ${sess.botIdMasked}（Secret 不会回显）。`);
+        this.log.info(`扫码成功：官机器人 ${sess.botIdMasked}（Secret 不会回显，10 分钟内有效）。`);
       } else if (r.kind === 'init') {
         sess.message = '等待扫码…';
       } else if (r.kind === 'pending') {
@@ -1079,7 +1214,11 @@ export class Bridge {
   }
 
   #qrPayload(sess) {
-    const remain = Math.max(0, Math.round((sess.startedAt + QR_TTL_MS - this.now()) / 1000));
+    // 扫码成功后倒计时切换成「凭证有效期」，方便面板提示用户尽快保存
+    const deadline = sess.status === 'success' && sess.successAt
+      ? sess.successAt + QR_CREDENTIAL_TTL_MS
+      : sess.startedAt + QR_TTL_MS;
+    const remain = Math.max(0, Math.round((deadline - this.now()) / 1000));
     return {
       ok: true,
       scode: sess.scode,
@@ -1095,8 +1234,9 @@ export class Bridge {
 
   /** 从扫码会话里取 secret（供 createConnection 用）。 */
   takeQrCredential(scode) {
+    this.#expireQrCredentials();
     const sess = this.qrSessions.get(String(scode ?? ''));
-    if (!sess || sess.status !== 'success') return null;
+    if (!sess || sess.status !== 'success' || !sess.secret) return null;
     return { botId: sess.botId, secret: sess.secret };
   }
 }

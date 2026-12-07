@@ -2,7 +2,7 @@
 
 Orca plugin (v0.1.0) that connects **each Orca Bot to its own WeCom (企业微信) API-mode smart bot** over the official WebSocket long connection.
 
-- One WeCom assistant per Orca Bot, never shared. The same BotID or the same webhook URL cannot be reused by two connections.
+- One WeCom assistant per Orca Bot: the same BotID cannot be used by two connections. One Orca Bot may serve several WeCom assistants (sharing a webhook URL only logs a warning and shows a note in the panel).
 - QR onboarding: scan once to create/bind the WeCom bot (QR rendered locally, never sent to a third-party service).
 - Text messages are queued per connection (FIFO, one in flight by default) and dispatched one by one to the bound Orca Bot's `webhook.call` automation.
 - The Bot answers through a local stdio MCP server (`wecom_bridge_complete`), and the Markdown answer goes back into the original WeCom conversation.
@@ -23,7 +23,7 @@ On start the worker listens on `127.0.0.1` (ephemeral port by default), writes `
 ## Per-connection setup (3 steps)
 
 1. Register the MCP tools on that Bot:
-   `orca bot tools add "node ~/.orca-wecom-bot-bridge/mcp-bridge.mjs" --name wecom-bridge --bot <BotName>`
+   `orca bot tools add "node $HOME/.orca-wecom-bot-bridge/mcp-bridge.mjs" --name wecom-bridge --bot <BotName>` (`~` does not expand inside double quotes; the panel shows the absolute path)
 2. Create the automation (the panel has a copy button for the exact command):
    `orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-in new --results-to none --on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text" --prompt "<see panel / zh README>"`
 3. Open the automation card in Orca, click **Copy URL**, paste it into the connection's Webhook URL and save. Press **Test** to check delivery.

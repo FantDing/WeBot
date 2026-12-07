@@ -291,7 +291,10 @@
     h += '<span>Webhook <code class="mono">' + esc(c.webhookHint || (c.hasWebhook ? '已保存' : '未配置')) + '</code></span>';
     h += '<span>最后活动 ' + esc(c.lastActivityText || '—') + '</span>';
     h += '</div>';
-    if (c.detail && c.status !== 'online') h += '<div class="small" style="color:var(--warn);margin-top:4px">' + esc(c.detail) + '</div>';
+    if (c.detail) {
+      var warnOnly = c.status === 'online';
+      h += '<div class="small" style="color:var(--warn);margin-top:4px' + (warnOnly ? ';opacity:.9' : '') + '">' + esc(c.detail) + '</div>';
+    }
 
     h += '<div class="actions">';
     if (c.status === 'online' || c.status === 'connecting' || c.status === 'reconnecting') {
@@ -318,7 +321,7 @@
 
     // 接入指引
     h += '<details class="guide"><summary>接入指引（3 步）</summary>';
-    h += '<div class="hint">把 <code>' + esc(c.botName || '<BotName>') + '</code> 换成你为这个企微助手专门准备的 Orca Bot。每个 Orca Bot 只能绑定一个企微助手。</div>';
+    h += '<div class="hint">把 <code>' + esc(c.botName || '<BotName>') + '</code> 换成处理这个企微助手的 Orca Bot（一个 Orca Bot 可以服务多个企微助手）。</div>';
     h += '<div class="hint" style="margin-top:6px"><b>1. 给该 Bot 注册 MCP 工具（一次性）</b></div>';
     h += '<div class="cmd"><pre>' + esc(mcpCommand(c)) + '</pre><button data-copy="mcp" data-id="' + esc(c.id) + '">复制</button></div>';
     h += '<div class="hint"><b>2. 创建 webhook.call 自动化（一次性）</b></div>';

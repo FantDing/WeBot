@@ -70,40 +70,58 @@ function fakeOrca(settings = {}) {
   const handles = new Map();
   const commands = new Map();
   const hostCalls = [];
-  return {
+  const settingsListeners = new Set();
+  const host = {
     store, secrets, posted, handles, commands, hostCalls,
-    orca: {
-      log() {},
-      api: { major: 1, minor: 4 },
-      storage: {
-        async get(k) { return store.has(k) ? JSON.parse(store.get(k)) : null; },
-        async set(k, v) { store.set(k, JSON.stringify(v)); },
-        async delete(k) { store.delete(k); },
+    settingsValues: settings,
+    failSettingsSet: false,
+    settingsListeners,
+    /** 模拟用户在 Orca 设置里改动 */
+    changeSettings(patch) {
+      Object.assign(settings, patch);
+      for (const fn of settingsListeners) fn({ key: Object.keys(patch)[0] ?? '' });
+    },
+    orca: null,
+  };
+  host.orca = {
+    log() {},
+    api: { major: 1, minor: 4 },
+    storage: {
+      async get(k) { return store.has(k) ? JSON.parse(store.get(k)) : null; },
+      async set(k, v) { store.set(k, JSON.stringify(v)); },
+      async delete(k) { store.delete(k); },
+    },
+    secrets: {
+      async get(k) { return secrets.has(k) ? secrets.get(k) : null; },
+      async set(k, v) { secrets.set(k, String(v)); },
+      async delete(k) { secrets.delete(k); },
+      async protection() { return 'os-keyring'; },
+    },
+    settings: {
+      async get(k) {
+        if (k === undefined) return { ...settings };
+        return settings[k];
       },
-      secrets: {
-        async get(k) { return secrets.has(k) ? secrets.get(k) : null; },
-        async set(k, v) { secrets.set(k, String(v)); },
-        async delete(k) { secrets.delete(k); },
-        async protection() { return 'os-keyring'; },
+      async set(k, v) {
+        if (host.failSettingsSet) throw new Error('settings store unavailable');
+        settings[k] = v;
       },
-      settings: {
-        async get(k) {
-          if (k === undefined) return { ...settings };
-          return settings[k];
-        },
-        async set(k, v) { settings[k] = v; },
-      },
-      panels: {
-        handle(name, fn) { handles.set(name, fn); },
-        post(event, payload) { posted.push({ event, payload }); },
-      },
-      commands: { register(id, fn) { commands.set(id, fn); } },
-      host: {
-        has: () => true,
-        async call(method, params) { hostCalls.push({ method, params }); return {}; },
+      onDidChange(fn) {
+        settingsListeners.add(fn);
+        return { dispose() { settingsListeners.delete(fn); } };
       },
     },
+    panels: {
+      handle(name, fn) { handles.set(name, fn); },
+      post(event, payload) { posted.push({ event, payload }); },
+    },
+    commands: { register(id, fn) { commands.set(id, fn); } },
+    host: {
+      has: () => true,
+      async call(method, params) { hostCalls.push({ method, params }); return {}; },
+    },
   };
+  return host;
 }
 
 // 假 WS：记录发出的帧，可注入服务端推送
@@ -295,8 +313,12 @@ console.log('\n[3] request_id 路由 + 幂等 complete');
   eq('重复 complete 不再发消息', pushes(sock).length, 1);
   eq('队列已清空', bridge.conns.get(id).queue.items.length, 0);
 
+  const afterDone = await bridge.onComplete({ request_id: item.request_id, answer: '答案是 **2**' });
+  eq('已回传过的 request_id 有墓碑 → 幂等 ok', [afterDone.ok, afterDone.extra && afterDone.extra.duplicate], [true, true]);
   const unknown = await bridge.onComplete({ request_id: 'req_unknown', answer: 'x' });
-  eq('未知 request_id 返回 ok+duplicate（HTTP 层仍 200）', [unknown.ok, unknown.extra && unknown.extra.duplicate], [true, true]);
+  eq('未知 request_id → 404（不是 ok）', [unknown.ok, unknown.status, unknown.error], [false, 404, 'unknown or expired request_id']);
+  const unknownFail = await bridge.onFail({ request_id: 'req_unknown', error: 'x' });
+  eq('未知 request_id 的 fail → 404', [unknownFail.ok, unknownFail.status], [false, 404]);
   const unknownProgress = await bridge.onProgress({ request_id: 'req_unknown', text: 'x' });
   eq('未知 request_id 的 progress → 404 语义', [unknownProgress.ok, unknownProgress.status, unknownProgress.error], [false, 404, 'unknown or expired request_id']);
   await bridge.stop();
@@ -328,7 +350,7 @@ console.log('\n[4] 超时出队');
   eq('超时回「⏱️ 处理超时，请重试」', pushes(sock)[0], '⏱️ 处理超时，请重试');
   eq('超时后出队', bridge.conns.get(id).queue.items.length, 0);
   const late = await bridge.onComplete({ request_id: it.request_id, answer: '迟到的答案' });
-  eq('超时后的 complete 不会重复发', [late.ok, pushes(sock).length], [true, 1]);
+  eq('超时后的 complete 是 404，且不会重复发', [late.ok, late.status, pushes(sock).length], [false, 404, 1]);
   await bridge.stop();
 }
 
@@ -803,9 +825,207 @@ console.log('\n[17] 并发与进度限速');
 }
 
 // ===========================================================================
-// 18) 面板 manifest 与脱敏一致性
+// 18) 墓碑 / 404 / 发送失败保留 / 离线不派发 / autoConnect 持久化 / 扫码凭证窗口
 // ===========================================================================
-console.log('\n[18] 清单/面板一致性');
+console.log('\n[18] 复核修正项');
+{
+  // ---- 未知 request_id 404；测试请求登记短墓碑
+  const { bridge, id } = await makeBridge();
+  const sock = autoAck(await connectSocket(bridge, id));
+  const unknownProgress = await bridge.onProgress({ request_id: 'req_nobody', text: 'x' });
+  eq('progress 未知 → 404', [unknownProgress.ok, unknownProgress.status], [false, 404]);
+
+  // ---- tombstone 幂等 + 24h 过期
+  const nowRef = { t: 5_000_000 };
+  bridge.now = () => nowRef.t;
+  const t1 = await bridge.onComplete({ request_id: 'req_t1', answer: 'x' });
+  eq('未登记的 complete → 404', [t1.ok, t1.status], [false, 404]);
+  // 制造一条真实请求后成功回传，再重复回传
+  bridge.now = () => Date.now();
+  sock.serverPush(msgFrame({ msgid: 'tb-1', text: '墓碑测试' }));
+  const tbItem = await waitFor(() => bridge.conns.get(id).queue.items.find((i) => i.state === 'dispatched'), 6000);
+  const ok1 = await bridge.onComplete({ request_id: tbItem.request_id, answer: '第一次' });
+  const dup1 = await bridge.onComplete({ request_id: tbItem.request_id, answer: '第二次' });
+  eq('成功后重复 complete → ok+duplicate', [ok1.ok, dup1.ok, dup1.extra && dup1.extra.duplicate], [true, true, true]);
+  eq('重复 complete 不重复发企微', pushes(sock).filter((t) => t === '第一次').length, 1);
+  const failDup = await bridge.onFail({ request_id: tbItem.request_id, error: 'x' });
+  eq('成功后 fail 也走幂等 200', [failDup.ok, failDup.extra && failDup.extra.duplicate], [true, true]);
+  ok('墓碑记录了过期时间（24h）', bridge.tombstones.has(tbItem.request_id)
+    && bridge.tombstones.get(tbItem.request_id) - Date.now() > 23 * 3600 * 1000);
+  // 墓碑过期后回到 404
+  bridge.tombstones.set(tbItem.request_id, Date.now() - 1);
+  const expiredDup = await bridge.onComplete({ request_id: tbItem.request_id, answer: 'x' });
+  eq('墓碑过期 → 404', [expiredDup.ok, expiredDup.status], [false, 404]);
+
+  // ---- 面板「测试」产生的 req_test_* 有 10 分钟墓碑，Bot 回传不 404
+  const rt = bridge.conns.get(id);
+  const testRes = await bridge.testConnection(id);
+  eq('测试投递成功', testRes.ok, true);
+  const testReq = bridge.fetches?.[0];
+  void testReq;
+  const testIds = [...bridge.tombstones.keys()].filter((k) => k.startsWith('req_test_'));
+  eq('测试请求登记了墓碑', testIds.length, 1);
+  const ttl = bridge.tombstones.get(testIds[0]) - Date.now();
+  ok('测试墓碑 TTL ≈ 10 分钟', ttl > 9 * 60 * 1000 && ttl <= 10 * 60 * 1000, `ttl=${ttl}`);
+  const testComplete = await bridge.onComplete({ request_id: testIds[0], answer: '收到测试' });
+  eq('Bot 回传测试请求 → 幂等 200 不 404', [testComplete.ok, testComplete.extra && testComplete.extra.duplicate], [true, true]);
+  void rt;
+  await bridge.stop();
+}
+
+{
+  // ---- 发送失败：保留队列项（dispatched）+ 502
+  const { bridge, id } = await makeBridge();
+  const sock = autoAck(await connectSocket(bridge, id));
+  sock.serverPush(msgFrame({ msgid: 'sf-1', text: '发不出去' }));
+  const item = await waitFor(() => bridge.conns.get(id).queue.items.find((i) => i.state === 'dispatched'), 6000);
+  const savedWs = bridge.conns.get(id).conn;
+  bridge.conns.get(id).conn = {
+    online: true,
+    sendMarkdown: async () => ({ ok: false, errcode: 49000, errmsg: 'mock send failed' }),
+    stop() {},
+    update() {},
+  };
+  const r = await bridge.onComplete({ request_id: item.request_id, answer: '重要答案' });
+  eq('发送失败 → 502 + 脱敏原因', [r.ok, r.status, /mock send failed/.test(r.error)], [false, 502, true]);
+  eq('发送失败后队列项仍保留且为 dispatched', bridge.conns.get(id).queue.items.map((i) => i.state), ['dispatched']);
+  ok('发送失败不记墓碑', !bridge.tombstones.has(item.request_id));
+  const rf = await bridge.onFail({ request_id: item.request_id, error: 'boom' });
+  eq('fail 发送失败同样 502', [rf.ok, rf.status], [false, 502]);
+  eq('fail 发送失败后仍保留队列项', bridge.conns.get(id).queue.items.length, 1);
+  bridge.conns.get(id).conn = savedWs;
+  // 恢复连接后再次回传成功并出队
+  const r2 = await bridge.onComplete({ request_id: item.request_id, answer: '重要答案' });
+  eq('恢复后可再次回传成功', [r2.ok, bridge.conns.get(id).queue.items.length], [true, 0]);
+  await bridge.stop();
+}
+
+{
+  // ---- 离线不派发
+  const { bridge, fetches, id } = await makeBridge({ slow: true });
+  const rt = bridge.conns.get(id);
+  // 未连任何 socket：连接对象不存在/不在线
+  ok('连接对象不在线', !rt.conn?.online);
+  rt.queue.enqueue({ text: '离线消息', chatKey: 'single:u1', chatType: 'single', senderId: 'u1', senderName: '张三' });
+  await bridge.drain(rt);
+  eq('离线时 drain 不派发', fetches.length, 0);
+  eq('离线时队列项保持 pending', rt.queue.items.map((i) => i.state), ['pending']);
+  // 上线后由 ONLINE 回调/补派发接手
+  const sock = autoAck(await connectSocket(bridge, id));
+  await waitFor(() => fetches.length >= 1, 6000);
+  eq('上线后自动补派发', fetches.length, 1);
+  void sock;
+  await bridge.stop();
+}
+
+{
+  // ---- autoConnect 持久化到 Orca 设置
+  const { bridge, host } = await makeBridge();
+  const r1 = await bridge.handle('wecom-bot-bridge.settings.setAutoConnect', { value: false });
+  eq('关闭 autoConnect：返回值', [r1.ok, r1.value, r1.persisted], [true, false, true]);
+  eq('已写入 Orca 设置', host.settingsValues.autoConnect, false);
+  eq('内存设置同步', bridge.settings.autoConnect, false);
+  const postedBefore = host.posted.length;
+  const r2 = await bridge.handle('wecom-bot-bridge.settings.setAutoConnect', { value: true });
+  ok('切换后向面板广播状态', host.posted.slice(postedBefore).some((p) => p.event === 'wecom-bot-bridge.status'));
+  eq('重新开启并持久化', [r2.value, host.settingsValues.autoConnect], [true, true]);
+  // 宿主 set 抛错时回退内存并标记 persisted=false
+  host.failSettingsSet = true;
+  const r3 = await bridge.handle('wecom-bot-bridge.settings.setAutoConnect', { value: false });
+  eq('设置写入失败：仍改内存但 persisted=false', [r3.ok, r3.value, r3.persisted, bridge.settings.autoConnect], [true, false, false, false]);
+  ok('失败写入了 warn 日志', bridge.log.items.some((l) => l.level === 'warn' && /autoConnect/.test(l.text)));
+  host.failSettingsSet = false;
+  // 重读设置时以宿主里的值为准（模拟 worker 重启后的持久化生效）
+  await host.orca.settings.set('autoConnect', true);
+  const reloaded = await bridge.reloadSettings('测试重读');
+  eq('重读设置后 autoConnect 恢复为持久化值', reloaded.autoConnect, true);
+
+  // ---- settings.onDidChange：用户在 Orca 设置里改并发度 → 重读并更新各队列
+  await host.orca.settings.set('queueConcurrency', 3);
+  host.changeSettings({ queueConcurrency: 3 });
+  const applied = await waitFor(() => [...bridge.conns.values()].every((rt) => rt.queue.concurrency === 3), 3000);
+  ok('onDidChange 后队列并发度更新为 3', applied, JSON.stringify([...bridge.conns.values()].map((rt) => rt.queue.concurrency)));
+  eq('内存设置同步为 3', bridge.settings.queueConcurrency, 3);
+  await bridge.stop();
+}
+
+{
+  // ---- 扫码成功后 10 分钟凭证窗口
+  const { bridge, id } = await makeBridge();
+  let nowRef = 10_000_000;
+  bridge.now = () => nowRef;
+  const qr = await bridge.startQr();
+  eq('扫码会话已创建', qr.ok, true);
+  // 让轮询返回成功
+  bridge.qr.pollQrCode = async () => ({ status: 'success', kind: 'success', botId: 'bot-QR-9999', secret: 'qr-secret-value' });
+  await bridge['tickQr']('sc_test');
+  const after = await bridge.pollQr('sc_test');
+  eq('扫码成功状态', after.status, 'success');
+  ok('成功后倒计时切换为 10 分钟窗口', after.remainSec > 590 && after.remainSec <= 600, `remain=${after.remainSec}`);
+  const cred = bridge.takeQrCredential('sc_test');
+  eq('10 分钟内可取到凭证', [cred && cred.botId, cred && cred.secret], ['bot-QR-9999', 'qr-secret-value']);
+  nowRef += 10 * 60 * 1000 + 1000;
+  const late = bridge.takeQrCredential('sc_test');
+  eq('超过 10 分钟凭证失效', late, null);
+  eq('过期后会话被清除', bridge.qrSessions.has('sc_test'), false);
+  ok('清除了内存里的 secret', !JSON.stringify([...bridge.qrSessions.values()]).includes('qr-secret-value'));
+  ok('过期有 warn 日志', bridge.log.items.some((l) => l.level === 'warn' && /扫码凭证已过期/.test(l.text)));
+  void id;
+  await bridge.stop();
+}
+
+{
+  // ---- 同一 Orca Bot 复用 webhook：只提醒不报错；同一 BotID 仍然硬错误
+  const { bridge, id } = await makeBridge();
+  const second = await bridge.createConnection({
+    name: '第二个助手', botId: 'bot-BBBB-3333-4444', botName: 'Coder', secret: 'other-secret', webhookUrl: 'https://orca.example.test/hooks/abc/def',
+  });
+  eq('同 webhook 复用：创建成功', second.ok, true);
+  const snap = await bridge.snapshot();
+  const row = snap.connections.find((c) => c.id === second.id);
+  ok('面板 detail 提示同一 Orca Bot 已有另一条连接', /同一 Orca Bot 已有另一条连接/.test(row.detail), row.detail);
+  ok('日志有 warn', bridge.log.items.some((l) => l.level === 'warn' && /同一 Orca Bot/.test(l.text)));
+  const sameBot = await bridge.createConnection({
+    name: '重复机器人', botId: 'bot-BBBB-3333-4444', botName: 'Coder2', secret: 'x-secret', webhookUrl: 'https://orca.example.test/hooks/zzz',
+  });
+  eq('同一 BotID 仍然硬错误', [sameBot.ok, Array.isArray(sameBot.errors)], [false, true]);
+  void id;
+  await bridge.stop();
+}
+
+// ===========================================================================
+// 19) 主动推送回执超时（errcode -2）：按已送达处理但记 warn
+// ===========================================================================
+console.log('\n[19] 推送回执超时记 warn');
+{
+  const { bridge, id } = await makeBridge();
+  const rt = bridge.conns.get(id);
+  const logSink = bridge.log;
+  const conn = new connMod.WeComConn({
+    connectionId: id, botId: 'b', secret: 's', label: 't',
+    onCallback: async () => {}, onStatus: () => {}, log: logSink,
+    SocketImpl: FakeSocket, timers: fakeTimers(),
+  });
+  // 伪造「在线但不回执」的 socket：send 成功、永远收不到 ack → -2 超时
+  conn.ws = { readyState: 1, send() {}, close() {} };
+  rt.conn = conn;
+  const before = bridge.log.items.length;
+  // #request 的超时定时器是 unref 的，测试里用 keepAlive 定时器保证 2s 等待期间进程不闲下来
+  const keepAlive = setInterval(() => {}, 100);
+  const r = await conn.sendMarkdown('u1', '超时也算送达');
+  clearInterval(keepAlive);
+  eq('sendMarkdown 超时仍返回 ok', r.ok, true);
+  const warns = bridge.log.items.slice(before).filter((l) => l.level === 'warn' && /回执超时/.test(l.text));
+  eq('超时记了一条 warn', warns.length, 1);
+  ok('warn 里带 chatid 与段号', /chatid=u1/.test(warns[0].text) && /第 1\/1 段/.test(warns[0].text), warns[0].text);
+  ok('warn 里不含消息正文', !warns[0].text.includes('超时也算送达'));
+  await bridge.stop();
+}
+
+// ===========================================================================
+// 20) 面板 manifest 与脱敏一致性
+// ===========================================================================
+console.log('\n[20] 清单/面板一致性');
 {
   const manifest = JSON.parse(await fs.readFile(path.join(ROOT, 'orca-plugin.json'), 'utf8'));
   eq('manifest id', manifest.id, 'wecom-bot-bridge');

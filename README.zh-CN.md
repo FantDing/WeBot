@@ -3,7 +3,8 @@
 让**每一个 Orca Bot 都连接自己的企业微信「API 模式智能机器人」**：扫码即可创建/连接，企微消息进入队列后逐条交给绑定的 Orca Bot 处理，处理结果再回传到企微原会话。
 
 - 一个插件管 N 条连接，每条连接 = 一个企微机器人（BotID + Secret）+ 绑定一个 Orca Bot（名字 + webhook URL）。
-- **绝不共用**：一个企微助手只服务一个 Orca Bot；同一个 BotID、同一个 webhook URL 都不能被两条连接复用（面板会直接拒绝）。
+- **一个企微助手只服务一个 Orca Bot**：同一个 BotID（同一条企微长连接）不能被两条连接复用，面板会直接报错。
+- **同一个 Orca Bot 可以被多个企微助手接入**：若两条连接填了同一个 webhook URL，插件只做提醒（面板显示「同一 Orca Bot 已有另一条连接，确认这是你要的」+ 日志 warn），不拦截；回传靠 `request_id` 路由，互不串台。
 - 零 npm 依赖、零构建：`main.mjs` 单进程 worker + 原生 `fetch` / `http` + 自带 RFC6455 WebSocket 客户端。
 - 全部在本地：secret 与 webhook URL 只存在 Orca 的 `secrets:own`（系统密钥库加密），日志/面板/通知只显示脱敏值。
 
@@ -56,8 +57,11 @@ orca plugin install . --json
 ### 第 1 步：给这个 Orca Bot 注册 MCP 工具（一次性）
 
 ```sh
-orca bot tools add "node ~/.orca-wecom-bot-bridge/mcp-bridge.mjs" --name wecom-bridge --bot <BotName>
+orca bot tools add "node $HOME/.orca-wecom-bot-bridge/mcp-bridge.mjs" --name wecom-bridge --bot <BotName>
 ```
+
+> `$HOME` 在双引号里会被 shell 展开；**不要写成 `~`**，双引号里的 `~` 不会被展开，Bot 会拿到一个字面量路径而找不到文件。
+> 面板「接入指引」里的命令会直接给出绝对路径（例如 `/Users/you/.orca-wecom-bot-bridge/mcp-bridge.mjs`），复制面板里那条最稳。
 
 提供的三个工具：
 
@@ -94,6 +98,7 @@ orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-
 2. 每 3 秒轮询 `query_result`，最长 5 分钟。状态：`init` 继续等待；`success` 拿到 `botid`/`secret`；`expire`/`cancel`/`fail` 终止并给中文提示。
 3. 用企业微信扫码，按提示创建「API 模式智能机器人」。
 4. 成功后面板显示 BotID（脱敏）并弹出表单：**连接名称 / Orca Bot 名称 / Webhook URL** → 「保存并连接」。
+   扫码成功后凭证在 worker 内存里**只保留 10 分钟**，超时会话与内存里的 Secret 一起清除，需要重新扫码。
 
 Secret 只从 worker 内存进入 `secrets:own`，**全程不回显到面板**。
 
@@ -143,6 +148,11 @@ Secret 只从 worker 内存进入 `secrets:own`，**全程不回显到面板**�
 
 未授权 401；未知/过期 `request_id` 404 `{"ok":false,"error":"unknown or expired request_id"}`；成功 200 `{"ok":true}`。
 
+- **幂等**：成功回传过的 `request_id` 会在内存里留墓碑（24h），重复 complete/fail 返回 `{"ok":true}` 但不再发消息；墓碑不落盘，插件重启后重复回传会得到 404。
+- **面板「测试」**发出的 `req_test_*` 也会登记 10 分钟墓碑，所以 Bot 被测试事件触发后调 `complete` 不会报 404。
+- **先发企微、成功才出队**：企微发送失败时队列项保留（仍为等待回传），接口返回 502 与脱敏原因，MCP 会把它显示给 Bot；之后超时巡检会给用户发「⏱️ 处理超时，请重试」。
+- **连接不在线时不派发**：待派发消息留在队列里，等长连接重新在线后自动补派发。
+
 ### 设置项
 
 | key | 默认 | 说明 |
@@ -151,7 +161,7 @@ Secret 只从 worker 内存进入 `secrets:own`，**全程不回显到面板**�
 | `requestTimeoutSec` | 900 | 单条请求超时（60–3600 秒） |
 | `queueConcurrency` | 1 | 每条连接在途并发（1–3） |
 | `pushProgress` | false | 是否把 MCP 进度推到企微 |
-| `autoConnect` | true | worker 启动后自动连接已保存的连接 |
+| `autoConnect` | true | worker 启动后自动连接已保存的连接；面板顶部勾选会写回 Orca 设置并在重启后保留 |
 | `allowedUsers` | 空 | 企微 userid 白名单（逗号/换行分隔，空 = 不限制） |
 | `groupWelcome` | 空 | 进会话欢迎语（`enter_chat` 事件，5 秒内发出） |
 
@@ -169,7 +179,7 @@ Secret 只从 worker 内存进入 `secrets:own`，**全程不回显到面板**�
 ## 7. 已知限制
 
 1. 只支持**文本消息**（图片/文件/语音会收到明确提示）。
-2. **每个 Orca Bot 一个企微助手**：想给同一个 Bot 再接第二个企微助手，请在 Orca 里为它再建一条自动化（每个 webhook URL 只允许绑定一条连接，因此互不串台）。
+2. **一个企微助手只绑一个 Orca Bot**；反过来，同一个 Orca Bot 可以服务多个企微助手（多条连接可以共用一个自动化 URL，靠 `request_id` 区分，面板只提示不拦截）。想让某个企微助手改由另一个 Bot 处理，改该连接的 webhook URL 即可。
 3. **同一条企微长连接不能同时连两处**：同一个 BotID 不能出现在两条连接里，也不能同时被 `orca-wecom-bridge` 和本插件连接（企微侧会把旧连接踢掉）。
 4. 单聊/群聊都通过 `chatid` 主动推送；企微回执不保证及时，因此「已送达」以发出成功后 2 秒无明确错误为准（不重发，避免重复）。
 5. 超长答复按段截断到 5 段，极端长的内容会被丢弃并注明。
