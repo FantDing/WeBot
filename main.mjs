@@ -610,10 +610,10 @@ export class Bridge {
 
     this.log.info(`[${rt.meta.name}] 入队 ${item.request_id.slice(0, 12)}… · ${chatKey} · 排队 ${position}`);
 
-    // 立刻回执：队列空且在途为 0 → 正在处理；否则报前面还有几条
-    const head = rt.queue.items.filter((it) => it.request_id !== item.request_id && (it.state === 'pending' || it.state === 'dispatching')).length;
-    const immediate = position === 0 && rt.queue.inflightCount === 0;
-    await rt.conn?.respond(reqId, receiptText(immediate ? 0 : head));
+    // 立刻回执：排在本条之前的 active 项（含已派发在等回传的 dispatched）为 0 → 正在处理；
+    // 否则报「前面还有 N 条」。position 是入队前的队列长度，口径与此一致。
+    const head = position;
+    await rt.conn?.respond(reqId, receiptText(head));
 
     this.drain(rt).catch((err) => this.log.error(`[${rt.meta.name}] 派发异常：${formatError(err)}`));
   }

@@ -254,12 +254,14 @@ console.log('\n[1] FIFO 队列与在途并发');
   eq('入队顺序 request_id', q.items.map((i) => i.request_id), ['req_1', 'req_2', 'req_3']);
   eq('首条入队时队列空、可立即派发', a.hasRoom, true);
   eq('第二、三条 hasRoom=false', [b.hasRoom, c.hasRoom], [false, false]);
+  eq('入队 position 只数本条之前的项', [a.position, b.position, c.position], [0, 1, 2]);
   const take1 = q.takeDispatchable();
   eq('并发=1 时只取一条', take1.map((i) => i.text), ['A']);
   q.markDispatching('req_1');
   eq('在途=1 时不再派发', q.takeDispatchable().length, 0);
   q.markDispatched('req_1');
   eq('dispatched 仍算在途', q.inflightCount, 1);
+  eq('positionOf 把 dispatched 也算在前面', [q.positionOf('req_2'), q.positionOf('req_3')], [1, 2]);
   q.remove('req_1');
   eq('完成一条后取下一条（FIFO B）', q.takeDispatchable().map((i) => i.text), ['B']);
   const q2 = new queueMod.Queue({ connectionId: 'c2', concurrency: 2, newId: () => `x_${++n}` });
@@ -285,6 +287,26 @@ eq('前面 2 条 → 排队文案', main.receiptText(2), '已收到，正在排�
   const r = replies(sock);
   eq('第一条立即回「正在处理」', r[0], '已收到，正在处理…');
   eq('第二条回「排队 1 条」', r[1], '已收到，正在排队（前面还有 1 条）…');
+  await bridge.stop();
+}
+{
+  // 实测回归：第 1 条已经 dispatched（在等 Bot 回传）时，后续入队必须把前面那条算进去
+  const { bridge, id } = await makeBridge();
+  const sock = autoAck(await connectSocket(bridge, id));
+  const waitItem = (n) => waitFor(() => bridge.conns.get(id).queue.items.find((i) => i.state === 'dispatched' && i.text === n), 8000);
+  sock.serverPush(msgFrame({ msgid: 'p1', text: '第一条' }));
+  const item1 = await waitItem('第一条');
+  ok('第一条已进入 dispatched 等待回传', Boolean(item1));
+  sock.serverPush(msgFrame({ msgid: 'p2', text: '第二条' }));
+  await waitFor(() => replies(sock).length >= 2);
+  eq('dispatched 之后入队：回「前面还有 1 条」', replies(sock)[1], '已收到，正在排队（前面还有 1 条）…');
+  sock.serverPush(msgFrame({ msgid: 'p3', text: '第三条' }));
+  await waitFor(() => replies(sock).length >= 3);
+  eq('再入队：回「前面还有 2 条」', replies(sock)[2], '已收到，正在排队（前面还有 2 条）…');
+  eq('队列状态：1 条在等回传 + 2 条待派发（并发 1）', bridge.conns.get(id).queue.items.map((i) => i.state), ['dispatched', 'pending', 'pending']);
+  eq('positionOf 追踪到第三条', [bridge.conns.get(id).queue.positionOf(item1.request_id), bridge.conns.get(id).queue.positionOf(bridge.conns.get(id).queue.items[2].request_id)], [0, 2]);
+  await bridge.onComplete({ request_id: item1.request_id, answer: '第一条答完' });
+  eq('完成一条后队列缩短', bridge.conns.get(id).queue.items.length, 2);
   await bridge.stop();
 }
 
