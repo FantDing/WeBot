@@ -1,0 +1,128 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "wecom-bot-bridge",
+  "publisher": "wqliang",
+  "name": "WeCom Bot Bridge",
+  "version": "0.1.0",
+  "description": "让每个 Orca Bot 连接自己的企业微信 API 模式智能机器人：企微消息排队后逐条交给绑定的 Orca Bot 处理，结果回传企微",
+  "author": {
+    "name": "wqliang",
+    "url": "https://github.com/wqliang"
+  },
+  "repository": "https://github.com/wqliang/orca-wecom-bot-bridge",
+  "license": "Apache-2.0",
+  "execution": "trusted-worker",
+  "main": "main.mjs",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "contributes": {
+    "panels": [
+      {
+        "id": "main",
+        "title": "WeCom Bot Bridge",
+        "entry": "panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "wecom.bot.status",
+        "title": "WeCom Bot Bridge: 显示状态"
+      },
+      {
+        "id": "wecom.bot.connect",
+        "title": "WeCom Bot Bridge: 连接所有已配置连接"
+      },
+      {
+        "id": "wecom.bot.disconnect",
+        "title": "WeCom Bot Bridge: 断开所有连接"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "wecom-bridge-status",
+        "text": "WeCom: Offline",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "WeCom Bot Bridge：点击显示状态",
+        "command": "wecom.bot.status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "callbackPort",
+        "title": "本地回调端口",
+        "description": "Bot 回传使用的 127.0.0.1 端口，0 表示由系统分配。改动后重启插件 worker 生效。",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 65535
+      },
+      {
+        "key": "requestTimeoutSec",
+        "title": "单条请求超时（秒）",
+        "description": "派发给 Orca Bot 后，超过该时长仍未回传则回复超时并继续下一条。",
+        "type": "integer",
+        "default": 900,
+        "minimum": 60,
+        "maximum": 3600
+      },
+      {
+        "key": "queueConcurrency",
+        "title": "每条连接的在途并发",
+        "description": "同一条企业微信连接同一时刻最多派发给 Orca Bot 的请求数。默认 1（严格串行）。",
+        "type": "integer",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 3
+      },
+      {
+        "key": "pushProgress",
+        "title": "把进度推到企微",
+        "description": "开启后，Bot 调用 wecom_bridge_report_progress 会把进度（同一请求 20 秒一次）发到企微。",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "autoConnect",
+        "title": "启动时自动连接",
+        "description": "插件 worker 启动后自动连接所有已保存凭证的连接。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "allowedUsers",
+        "title": "用户白名单 userid",
+        "description": "逗号或换行分隔的企业微信 userid。留空表示不限制。",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "zhangsan, lisi"
+      },
+      {
+        "key": "groupWelcome",
+        "title": "进群欢迎语",
+        "description": "用户在群聊里首次进入会话时自动回复的欢迎语，留空则不发。必须 5 秒内发出。",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "你好，我是 Orca Bot 助手，直接发文本即可。"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

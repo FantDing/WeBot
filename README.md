@@ -1,11 +1,59 @@
 # WeCom Bot Bridge
 
-Orca plugin that connects each Orca Bot to its own WeCom (企业微信) API-mode
-smart bot over the official WebSocket long connection.
+Orca plugin (v0.1.0) that connects **each Orca Bot to its own WeCom (企业微信) API-mode smart bot** over the official WebSocket long connection.
 
-- One WeCom assistant per Orca Bot, never shared.
-- QR onboarding: scan once to create/bind the WeCom bot.
-- Queued inbound messages: every message is answered in order.
-- Answers stream back into the original WeCom conversation through a local MCP tool.
+- One WeCom assistant per Orca Bot, never shared. The same BotID or the same webhook URL cannot be reused by two connections.
+- QR onboarding: scan once to create/bind the WeCom bot (QR rendered locally, never sent to a third-party service).
+- Text messages are queued per connection (FIFO, one in flight by default) and dispatched one by one to the bound Orca Bot's `webhook.call` automation.
+- The Bot answers through a local stdio MCP server (`wecom_bridge_complete`), and the Markdown answer goes back into the original WeCom conversation.
+- Zero npm dependencies, no build step. Secrets and webhook URLs live only in Orca `secrets:own`; logs, the panel and notifications show masked values only.
 
-Status: work in progress. See `README.zh-CN.md` once the first build lands.
+The full guide (Chinese) is in [README.zh-CN.md](./README.zh-CN.md). Summary:
+
+## Install
+
+```sh
+orca plugin inspect . --json     # see the requested access
+orca plugin validate .
+orca plugin dev load .           # or: orca plugin install . --json
+```
+
+On start the worker listens on `127.0.0.1` (ephemeral port by default), writes `~/.orca-wecom-bot-bridge/runtime.json` (0600), and keeps a stable copy of the MCP bridge at `~/.orca-wecom-bot-bridge/mcp-bridge.mjs` (0644).
+
+## Per-connection setup (3 steps)
+
+1. Register the MCP tools on that Bot:
+   `orca bot tools add "node ~/.orca-wecom-bot-bridge/mcp-bridge.mjs" --name wecom-bridge --bot <BotName>`
+2. Create the automation (the panel has a copy button for the exact command):
+   `orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-in new --results-to none --on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text" --prompt "<see panel / zh README>"`
+3. Open the automation card in Orca, click **Copy URL**, paste it into the connection's Webhook URL and save. Press **Test** to check delivery.
+
+## Behaviour
+
+- Text only. Anything else gets "当前仅支持文本消息".
+- `chatKey`: `single:<userid>` / `group:<chatid>`; group messages must carry this connection's `aibotid`, otherwise they are ignored.
+- Dedupe by `msgid` (persisted, 24h). Immediate receipt: `已收到，正在处理…` or `已收到，正在排队（前面还有 N 条）…`.
+- Webhook dispatch: 15s timeout, retries on network errors / 408 / 429 / 5xx (3 attempts), then `⚠️ 无法把消息交给 Orca Bot：…`.
+- No answer within `requestTimeoutSec` (900s) → `⏱️ 处理超时，请重试`.
+- On plugin restart, pending items are re-dispatched; already-dispatched items are dropped with `⚠️ 插件重启，任务中断，请重发`.
+- Long answers are split on newlines into at most 5 segments of ≤4000 characters, marked `(i/n)`.
+
+Settings: `callbackPort` (0), `requestTimeoutSec` (900), `queueConcurrency` (1–3), `pushProgress` (false), `autoConnect` (true), `allowedUsers`, `groupWelcome`.
+
+## Develop
+
+```sh
+node --check main.mjs && node --check scripts/mcp-bridge.mjs && node --check lib/ws-client.mjs
+node tools/selftest.mjs
+orca plugin validate . && orca plugin check .
+```
+
+## Third-party code
+
+- `lib/ws-client.mjs` is copied from [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge) (Apache-2.0).
+- `lib/qrcode.mjs` vendors `qrcode.js` from [kazuhikoarase/qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT, header kept), with unused Kanji mode removed and ESM exports added.
+- QR protocol follows [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli); MCP stdio skeleton and webhook retry policy follow aliuda's `lark-bot-bridge`.
+
+## License
+
+Apache-2.0, see [LICENSE](./LICENSE).
