@@ -1198,7 +1198,13 @@ console.log('\n[22] 清单/面板一致性');
   ok('面板用 api.plugin.request', /bridge\.request\(/.test(panel));
   ok('面板含自动化 prompt 原文', panel.includes('你正在处理一条来自企业微信桥接插件的用户请求。'));
   ok('面板含 MCP 注册命令模板', panel.includes('orca bot tools add "node '));
-  ok('面板含 automation 创建命令模板', panel.includes('--on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text"'));
+  const ON_SPEC = '--on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text,body.history"';
+  ok('面板 automation 命令的 pick 含 body.history', panel.includes(ON_SPEC));
+  for (const doc of ['README.zh-CN.md', 'README.md']) {
+    const text = await fs.readFile(path.join(ROOT, doc), 'utf8');
+    ok(`${doc} 的 automations create 示例 pick 含 body.history`, text.includes(ON_SPEC), doc);
+    ok(`${doc} 说明 history 缺失时先检查 pick`, /pick=/.test(text) && (/history`?\s*(不在|missing)/.test(text) || /历史|context/.test(text)) && /pick=/.test(text.slice(text.indexOf('pick='), text.indexOf('pick=') + 4000)), doc);
+  }
   const names = [...panel.matchAll(/req\('([^']+)'/g)].map((m) => m[1]);
   ok('面板请求名合法', names.every((n) => /^[A-Za-z0-9_.:-]{1,128}$/.test(n)), JSON.stringify([...new Set(names)]));
   const manifestSettings = manifest.contributes.settings.map((s) => s.key).sort();

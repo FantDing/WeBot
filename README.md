@@ -25,8 +25,10 @@ On start the worker listens on `127.0.0.1` (ephemeral port by default), writes `
 1. Register the MCP tools on that Bot:
    `orca bot tools add "node $HOME/.orca-wecom-bot-bridge/mcp-bridge.mjs" --name wecom-bridge --bot <BotName>` (`~` does not expand inside double quotes; the panel shows the absolute path)
 2. Create the automation (the panel has a copy button for the exact command):
-   `orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-in new --results-to none --on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text" --prompt "<see panel / zh README>"`
+   `orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-in new --results-to none --on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text,body.history" --prompt "<see panel / zh README>"`
 3. Open the automation card in Orca, click **Copy URL**, paste it into the connection's Webhook URL and save. Press **Test** to check delivery.
+
+> `history` missing from the event payload? Orca's webhook only hands the Bot the fields listed in `pick=`. Check the automation's `pick=` contains `body.history` (`orca automations show <id>`, fix with `orca automations edit`; the hook id stays the same).
 
 ## Behaviour
 

@@ -328,6 +328,7 @@
     h += '<div class="hint"><b>2. 创建 webhook.call 自动化（一次性）</b></div>';
     h += '<div class="cmd"><pre>' + esc(autoCommand(c)) + '</pre><button data-copy="auto" data-id="' + esc(c.id) + '">复制</button></div>';
     h += '<div class="hint"><b>3. 在 Orca 自动化卡片点 Copy URL</b>，粘贴到本连接的「编辑 → Webhook URL」并保存。</div>';
+    h += '<div class="hint">若 Bot 收到的事件负载里没有 <code>history</code> 字段，先检查这条自动化的 <code>--on</code> 里 <code>pick=</code> 是否包含 <code>body.history</code>（Orca 只把 pick 列出的字段交给 Bot）。</div>';
     h += '<div class="hint" style="margin-top:6px"><b>自动化 prompt（已包含在上面的命令里，可单独复制）</b></div>';
     h += '<div class="cmd"><pre>' + esc(AUTO_PROMPT) + '</pre><button data-copy="prompt" data-id="' + esc(c.id) + '">复制</button></div>';
     h += '</details>';
@@ -359,7 +360,7 @@
   function autoCommand(c) {
     return 'orca automations create --bot ' + shellQuote(c.botName || '<BotName>') +
       ' --name "企业微信 Bot 桥接" --runs-in new --results-to none' +
-      ' --on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text"' +
+      ' --on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text,body.history"' +
       ' --prompt ' + shellQuote(AUTO_PROMPT);
   }
 
