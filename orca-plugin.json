@@ -9,7 +9,7 @@
     "name": "FantDing",
     "url": "https://github.com/FantDing"
   },
-  "repository": "https://github.com/FantDing/orca-wecom-bot-bridge",
+  "repository": "https://github.com/FantDing/WeBot",
   "license": "Apache-2.0",
   "execution": "trusted-worker",
   "main": "main.mjs",
@@ -130,6 +130,13 @@
     },
     {
       "kind": "notifications:show"
+    }
+  ],
+  "screenshots": [
+    {
+      "path": "docs/panel.png",
+      "alt": "WeBot 面板：扫码新建连接、连接列表与脱敏日志",
+      "caption": "WeBot 面板"
     }
   ]
 }
