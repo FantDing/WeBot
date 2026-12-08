@@ -52,11 +52,23 @@ node tools/selftest.mjs
 orca plugin validate . && orca plugin check .
 ```
 
-## Third-party code
+## Acknowledgements
+
+This plugin builds on the work of these projects and people; thank you:
+
+- [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge) (Apache-2.0) — the same author's earlier WeCom worktree bridge; `lib/ws-client.mjs` is reused and its protocol notes were the baseline.
+- [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli) (MIT) — the official QR onboarding flow for API-mode bots (`src/auth/qrcode.rs`).
+- [yyljx/dsh-im-wecom-bot](https://github.com/yyljx/dsh-im-wecom-bot) — product-flow reference for QR onboarding; ideas only, no code copied (the repository declares no license).
+- [kazuhikoarase/qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) — the vendored QR encoder in `lib/qrcode.mjs` (copyright header kept).
+- [aliuda/orca-lark-bot](https://github.com/aliuda/orca-lark-bot) (MIT) — MCP stdio skeleton, webhook retry and panel interaction ideas.
+- [WecomTeam/aibot-node-sdk](https://github.com/WecomTeam/aibot-node-sdk) (npm `@wecom/aibot-node-sdk`, MIT) — long-connection protocol reference.
+- Orca's plugin template and typings (`orca plugin init`).
+
+Code provenance:
 
 - `lib/ws-client.mjs` is copied from [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge) (Apache-2.0).
 - `lib/qrcode.mjs` vendors `qrcode.js` from [kazuhikoarase/qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT, header kept), with unused Kanji mode removed and ESM exports added.
-- QR protocol follows [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli); MCP stdio skeleton and webhook retry policy follow aliuda's `lark-bot-bridge`.
+- QR protocol follows [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli); MCP stdio skeleton and webhook retry policy follow [aliuda/orca-lark-bot](https://github.com/aliuda/orca-lark-bot) (MIT).
 
 ## License
 

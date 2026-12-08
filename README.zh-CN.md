@@ -226,15 +226,25 @@ orca plugin check .
 
 ---
 
-## 10. 第三方代码出处
+## 10. 致谢与第三方代码出处
+
+这个插件的扫码接入、长连接协议和几个基础模块，来自下面这些项目和先行者的工作，特此感谢：
+
+- [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge)（Apache-2.0）——同一作者之前的企微 worktree 桥；`lib/ws-client.mjs` 直接复用，长连接协议事实也以它为准。
+- [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli)（MIT）——官方「扫码创建 API 模式智能机器人」流程（`src/auth/qrcode.rs`）。
+- [yyljx/dsh-im-wecom-bot](https://github.com/yyljx/dsh-im-wecom-bot)——扫码接入的产品流程参考；仅参考思路，未复制代码（该仓库未声明许可证）。
+- [kazuhikoarase/qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)（MIT）——`lib/qrcode.mjs` vendor 的单文件二维码编码器，保留了版权头。
+- [aliuda/orca-lark-bot](https://github.com/aliuda/orca-lark-bot)（MIT）——MCP stdio 骨架、webhook 重试与面板交互思路。
+- [WecomTeam/aibot-node-sdk](https://github.com/WecomTeam/aibot-node-sdk)（npm `@wecom/aibot-node-sdk`，MIT）——企微长连接协议对照。
+- Orca 插件模板与类型定义——`orca plugin init` 脚手架和 `orca-plugin.json` 规范。
 
 | 文件 | 来源 | 许可 |
 |---|---|---|
 | `lib/ws-client.mjs` | 直接复制自同一作者的 [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge) `lib/ws-client.mjs`（基于 `node:https` Upgrade 的最小 RFC6455 客户端） | Apache-2.0（与本插件一致） |
 | `lib/qrcode.mjs` | vendor 自 [kazuhikoarase/qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 的单文件 `qrcode.js`，保留 MIT 版权头，仅删去未用的漢字模式并加 ESM 导出 | MIT（Kazuhiko Arase） |
-| 扫码协议 | 参考官方 [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli) `src/auth/qrcode.rs` 与 [yyljx/dsh-im-wecom-bot](https://github.com/yyljx/dsh-im-wecom-bot) `src/qr.js` | 各自仓库许可 |
-| 企微长连接协议事实 | 参考 orca-wecom-bridge `main.mjs` 顶部校对（与 `@wecom/aibot-node-sdk` 对齐） | Apache-2.0 |
-| MCP stdio 骨架 / webhook 重试思路 | 参考 aliuda 的 `lark-bot-bridge`（`scripts/mcp-bridge.mjs`、`src/bot/webhook-dispatcher.ts`） | 见该仓库许可 |
+| 扫码协议 | 参考官方 [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli) `src/auth/qrcode.rs` 与 [yyljx/dsh-im-wecom-bot](https://github.com/yyljx/dsh-im-wecom-bot) `src/qr.js`（后者未声明许可证，仅参考流程，未复制代码） | MIT / 未声明 |
+| 企微长连接协议事实 | 参考 [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge) `main.mjs` 顶部校对，并与 [WecomTeam/aibot-node-sdk](https://github.com/WecomTeam/aibot-node-sdk)（npm `@wecom/aibot-node-sdk`）对齐 | Apache-2.0 / MIT |
+| MCP stdio 骨架 / webhook 重试思路 | 参考 [aliuda/orca-lark-bot](https://github.com/aliuda/orca-lark-bot) 的 `scripts/mcp-bridge.mjs`、`src/bot/webhook-dispatcher.ts` | MIT |
 
 ---
 
