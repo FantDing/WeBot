@@ -7,10 +7,10 @@
   "version": "0.1.0",
   "description": "让每个 Orca Bot 连接自己的企业微信 API 模式智能机器人：企微消息排队后逐条交给绑定的 Orca Bot 处理，结果回传企微",
   "author": {
-    "name": "wqliang",
-    "url": "https://github.com/wqliang"
+    "name": "FantDing",
+    "url": "https://github.com/FantDing"
   },
-  "repository": "https://github.com/wqliang/orca-wecom-bot-bridge",
+  "repository": "https://github.com/FantDing/orca-wecom-bot-bridge",
   "license": "Apache-2.0",
   "execution": "trusted-worker",
   "main": "main.mjs",
