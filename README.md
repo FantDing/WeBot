@@ -4,7 +4,7 @@
 
 ![WeBot panel: QR onboarding, connection list and redacted logs](docs/panel.png)
 
-> The WeBot panel (its header keeps the full name WeCom Bot Bridge): QR onboarding, connections, setup guide and redacted logs.
+> The WeBot panel: QR onboarding, connections, setup guide and redacted logs.
 
 - One WeCom assistant per Orca Bot: the same BotID cannot be used by two connections. One Orca Bot may serve several WeCom assistants (sharing a webhook URL only logs a warning and shows a note in the panel).
 - QR onboarding: scan once to create/bind the WeCom bot (QR rendered locally, never sent to a third-party service).
