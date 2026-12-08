@@ -969,7 +969,7 @@ export class Bridge {
 
   #updateStatusBar() {
     const s = this.#statusOnly();
-    const text = s.total === 0 ? 'WeCom: Offline' : `WeCom: ${s.online}/${s.total} 在线`;
+    const text = s.total === 0 ? 'WeBot: Offline' : `WeBot: ${s.online}/${s.total} 在线`;
     const tone = s.online > 0 ? 'success' : (s.total > 0 ? 'warning' : 'neutral');
     try {
       const p = this.orca?.host?.call?.('statusBar.update', { id: 'wecom-bridge-status', text, tone });
@@ -979,7 +979,7 @@ export class Bridge {
 
   notify(title, body) {
     try {
-      const p = this.orca?.host?.call?.('notifications.show', { title: `WeCom Bot Bridge ${title}`, body: redact(String(body ?? '')) });
+      const p = this.orca?.host?.call?.('notifications.show', { title: `WeBot ${title}`, body: redact(String(body ?? '')) });
       if (p && typeof p.catch === 'function') p.catch(() => {});
     } catch { /* 忽略 */ }
   }

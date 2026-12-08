@@ -1,4 +1,4 @@
-﻿<!-- WeCom Bot Bridge 面板：作为 fragment 交付（Orca 会把它拼进自己的 frame shell，
+﻿<!-- WeBot 面板：作为 fragment 交付（Orca 会把它拼进自己的 frame shell，
      不写 doctype/html/head/body）。内联脚本在 CSP script-src 'unsafe-inline' 下可执行；
      面板不能联网，所有网络请求都在 worker 里，这里只用 api.plugin.request / api.plugin.on。 -->
 <meta charset="utf-8">
@@ -80,7 +80,7 @@
 </style>
 
 <h1>
-  <span>WeCom Bot Bridge</span>
+  <span>WeBot</span>
   <span id="topStatus" class="pill">加载中…</span>
   <span class="spacer"></span>
   <label class="small" style="margin:0;display:inline-flex;align-items:center;gap:4px;color:var(--fg2)">
@@ -551,7 +551,7 @@
     req('wecom-bot-bridge.settings.setAutoConnect', { value: v }).then(function () {
       toast('已保存自动重连设置');
     }).catch(function () {
-      toast('切换失败；可到 Orca 设置 → 插件 → WeCom Bot Bridge 修改 autoConnect');
+      toast('切换失败；可到 Orca 设置 → 插件 → WeBot 修改 autoConnect');
       e.target.checked = !v;
     });
   });

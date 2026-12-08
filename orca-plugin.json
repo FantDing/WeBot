@@ -2,10 +2,9 @@
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "wecom-bot-bridge",
-  "publisher": "wqliang",
-  "name": "WeCom Bot Bridge",
+  "name": "WeBot",
   "version": "0.1.0",
-  "description": "让每个 Orca Bot 连接自己的企业微信 API 模式智能机器人：企微消息排队后逐条交给绑定的 Orca Bot 处理，结果回传企微",
+  "description": "让每个 Orca Bot 连接自己的企业微信（WeCom）API 模式智能机器人：企微消息排队后逐条交给绑定的 Orca Bot 处理，结果回传企微",
   "author": {
     "name": "FantDing",
     "url": "https://github.com/FantDing"
@@ -21,31 +20,31 @@
     "panels": [
       {
         "id": "main",
-        "title": "WeCom Bot Bridge",
+        "title": "WeBot",
         "entry": "panel/index.html"
       }
     ],
     "commands": [
       {
         "id": "wecom.bot.status",
-        "title": "WeCom Bot Bridge: 显示状态"
+        "title": "WeBot: 显示状态"
       },
       {
         "id": "wecom.bot.connect",
-        "title": "WeCom Bot Bridge: 连接所有已配置连接"
+        "title": "WeBot: 连接所有已配置连接"
       },
       {
         "id": "wecom.bot.disconnect",
-        "title": "WeCom Bot Bridge: 断开所有连接"
+        "title": "WeBot: 断开所有连接"
       }
     ],
     "statusBarItems": [
       {
         "id": "wecom-bridge-status",
-        "text": "WeCom: Offline",
+        "text": "WeBot: Offline",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "WeCom Bot Bridge：点击显示状态",
+        "tooltip": "WeBot（企业微信）：点击显示状态",
         "command": "wecom.bot.status"
       }
     ],

@@ -1,4 +1,4 @@
-# WeCom Bot Bridge（Orca 插件 v0.1.0）
+# WeBot（WeCom Bot Bridge）
 
 让**每一个 Orca Bot 都连接自己的企业微信「API 模式智能机器人」**：扫码即可创建/连接，企微消息进入队列后逐条交给绑定的 Orca Bot 处理，处理结果再回传到企微原会话。
 
@@ -42,7 +42,7 @@ orca plugin dev load .
 orca plugin install . --json
 ```
 
-装好后在右侧边栏打开 **WeCom Bot Bridge** 面板，或在命令面板运行 `WeCom Bot Bridge: 显示状态`。
+装好后在右侧边栏打开 **WeBot** 面板，或在命令面板运行 `WeBot: 显示状态`。
 插件 worker 启动后会自动：
 
 1. 在 `127.0.0.1` 上开一个本地回调服务（端口见设置 `callbackPort`，0 = 系统分配），写 `~/.orca-wecom-bot-bridge/runtime.json`（0600）。
