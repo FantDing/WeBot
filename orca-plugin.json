@@ -20,7 +20,7 @@
     "panels": [
       {
         "id": "main",
-        "title": "WeBot",
+        "title": "WeCom Bot Bridge",
         "entry": "panel/index.html"
       }
     ],

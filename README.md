@@ -2,6 +2,10 @@
 
 **WeCom Bot Bridge for Orca Bots** — Orca plugin (v0.1.0) that connects **each Orca Bot to its own WeCom (企业微信) API-mode smart bot** over the official WebSocket long connection.
 
+![WeBot panel: QR onboarding, connection list and redacted logs](docs/panel.png)
+
+> The WeBot panel (its header keeps the full name WeCom Bot Bridge): QR onboarding, connections, setup guide and redacted logs.
+
 - One WeCom assistant per Orca Bot: the same BotID cannot be used by two connections. One Orca Bot may serve several WeCom assistants (sharing a webhook URL only logs a warning and shows a note in the panel).
 - QR onboarding: scan once to create/bind the WeCom bot (QR rendered locally, never sent to a third-party service).
 - Text messages are queued per connection (FIFO, one in flight by default) and dispatched one by one to the bound Orca Bot's `webhook.call` automation.
