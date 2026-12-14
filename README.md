@@ -1,6 +1,6 @@
 # WeBot
 
-**WeCom Bot Bridge for Orca Bots** — Orca plugin (v0.1.0) that connects **each Orca Bot to its own WeCom (企业微信) API-mode smart bot** over the official WebSocket long connection.
+**WeCom Bot Bridge for Orca Bots** — Orca plugin (v0.1.1) that connects **each Orca Bot to its own WeCom (企业微信) API-mode smart bot** over the official WebSocket long connection.
 
 ![WeBot panel: QR onboarding, connection list and redacted logs](docs/panel.png)
 

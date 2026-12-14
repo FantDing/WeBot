@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "wecom-bot-bridge",
   "name": "WeBot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "让每个 Orca Bot 连接自己的企业微信（WeCom）API 模式智能机器人：企微消息排队后逐条交给绑定的 Orca Bot 处理，结果回传企微",
   "author": {
     "name": "FantDing",

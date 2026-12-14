@@ -229,7 +229,7 @@
     top.textContent = s.statusText || '运行中';
     top.className = 'pill' + (s.online > 0 ? ' online' : '');
     $('topMeta').innerHTML = [
-      '版本 ' + esc(s.version || '0.1.0'),
+      '版本 ' + esc(s.version || '0.1.1'),
       '回调端口 ' + esc(s.callbackPort == null ? '未启动' : s.callbackPort),
       '队列 ' + esc(s.queuedTotal || 0) + ' · 在途 ' + esc(s.inflightTotal || 0),
       '超时 ' + esc((s.settings && s.settings.requestTimeoutSec) || 900) + 's',
@@ -268,13 +268,6 @@
         copy(copyText(key, conn), key === 'mcp' ? 'MCP 注册命令' : (key === 'auto' ? '自动化创建命令' : 'Prompt'));
       });
     });
-    host.querySelectorAll('[data-toggle]').forEach(function (el) {
-      el.addEventListener('click', function () {
-        var id = el.getAttribute('data-id');
-        if (state.editing === id) state.editing = null; else state.editing = id;
-        render();
-      });
-    });
     host.querySelectorAll('[data-edit-save]').forEach(function (btn) {
       btn.addEventListener('click', function () { saveEdit(btn.getAttribute('data-id')); });
     });
@@ -303,7 +296,7 @@
     } else {
       h += '<button data-act="connect" data-id="' + esc(c.id) + '">连接</button>';
     }
-    h += '<button data-act="edit-toggle" data-id="' + esc(c.id) + '" data-toggle="1">' + (editing ? '收起编辑' : '编辑') + '</button>';
+    h += '<button data-act="edit-toggle" data-id="' + esc(c.id) + '">' + (editing ? '收起编辑' : '编辑') + '</button>';
     h += '<button data-act="test" data-id="' + esc(c.id) + '">测试</button>';
     h += '<button data-act="delete" data-id="' + esc(c.id) + '" class="danger">删除</button>';
     h += '</div>';
@@ -579,7 +572,7 @@
     }
     if (name === 'wecom-bot-bridge.state') {
       return {
-        version: '0.1.0', statusText: '运行中 · 已连接 1 个', online: 1, total: 2, queuedTotal: 1, inflightTotal: 0,
+        version: '0.1.1', statusText: '运行中 · 已连接 1 个', online: 1, total: 2, queuedTotal: 1, inflightTotal: 0,
         callbackPort: 51234, runtimePath: '~/.orca-wecom-bot-bridge/mcp-bridge.js',
         settings: { requestTimeoutSec: 900, queueConcurrency: 1 },
         connections: [

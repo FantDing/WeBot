@@ -1188,7 +1188,7 @@ console.log('\n[22] 清单/面板一致性');
 {
   const manifest = JSON.parse(await fs.readFile(path.join(ROOT, 'orca-plugin.json'), 'utf8'));
   eq('manifest id', manifest.id, 'wecom-bot-bridge');
-  eq('manifest version', manifest.version, '0.1.0');
+  eq('manifest version', manifest.version, '0.1.1');
   eq('execution', manifest.execution, 'trusted-worker');
   eq('capabilities 最小集', manifest.capabilities.map((c) => c.kind).sort(), ['notifications:show', 'secrets:own', 'settings:own', 'storage:own']);
   const panel = await fs.readFile(path.join(ROOT, 'panel', 'index.html'), 'utf8');
@@ -1214,6 +1214,7 @@ console.log('\n[22] 清单/面板一致性');
   ok('面板 prompt 提到 history', panel.includes('history 是同一企业微信会话最近的上下文'));
   ok('面板不会出现「本次运行有效」的旧提示', !panel.includes('本次运行有效'));
   ok('面板持久化提示为「已保存自动重连设置」', panel.includes('已保存自动重连设置'));
+  ok('编辑按钮只有一条切换路径（没有重复的 data-toggle）', !/data-act="edit-toggle"[^>]*data-toggle=/.test(panel) && !/querySelectorAll\('\[data-toggle\]'\)/.test(panel));
 }
 
 // ---------------------------------------------------------------------------
